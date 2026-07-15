@@ -7,11 +7,6 @@ import 'package:webvox/core/services/platform_service.dart';
 import 'package:webvox/core/utils/html_parser.dart';
 
 class RemoteArticleSource {
-  static const _desktopUserAgent =
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
-      'AppleWebKit/537.36 (KHTML, like Gecko) '
-      'Chrome/149.0.0.0 Safari/537.36';
-
   static const _novelArrowHeaders = {
     'accept': '*/*',
     'accept-language': 'en-US,en;q=0.9',
@@ -37,26 +32,6 @@ class RemoteArticleSource {
         'Chrome/149.0.0.0 Safari/537.36',
   };
 
-  static const _freeWebNovelHeaders = {
-    'accept':
-        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
-    'accept-language': 'en-US,en;q=0.9',
-    'priority': 'u=0, i',
-    'sec-ch-ua':
-        '"Google Chrome";v="149", "Chromium";v="149", "Not)A;Brand";v="24"',
-    'sec-ch-ua-mobile': '?0',
-    'sec-ch-ua-platform': '"macOS"',
-    'sec-fetch-dest': 'document',
-    'sec-fetch-mode': 'navigate',
-    'sec-fetch-site': 'none',
-    'sec-fetch-user': '?1',
-    'upgrade-insecure-requests': '1',
-    'User-Agent':
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
-        'AppleWebKit/537.36 (KHTML, like Gecko) '
-        'Chrome/149.0.0.0 Safari/537.36',
-  };
-
   final HtmlParser _parser;
 
   RemoteArticleSource({HtmlParser? parser}) : _parser = parser ?? HtmlParser();
@@ -66,108 +41,30 @@ class RemoteArticleSource {
     String? refererUrl,
   }) async {
     final uri = Uri.parse(url);
-    // Check if this is a novelarrow.com chapter URL
-    if (uri.host == 'novelarrow.com' && uri.pathSegments.contains('chapter')) {
-      return _fetchChapterWithAPI(url, refererUrl: refererUrl);
+    // novelarrow.com exposes a clean chapter API — use it directly to skip
+    // the WebView/Cloudflare dance entirely. WebView is the fallback below.
+    // if (uri.host == 'novelarrow.com' &&
+    //     uri.pathSegments.isNotEmpty &&
+    //     uri.pathSegments[0] == 'chapter') {
+    //   try {
+    //     return await _fetchChapterWithAPI(url, refererUrl: refererUrl);
+    //   } on Exception catch (e) {
+    //     debugPrint('[fetch] API path failed ($e), falling back to WebView');
+    //   }
+    // }
+
+    final fetched = await PlatformService.fetchWithWebView(
+      url,
+      refererUrl: refererUrl,
+    );
+    if (fetched == null || fetched.html.trim().isEmpty) {
+      throw Exception('Could not load content at $url');
     }
-
-    // Check if this is a freewebnovel.com URL
-    final isFreeWebNovel = uri.host.contains('freewebnovel.com');
-
-    final client = HttpClient();
-    client.connectionTimeout = AppConstants.fetchTimeout;
-    client.idleTimeout = AppConstants.fetchTimeout;
-
-    try {
-      final request = await client
-          .getUrl(Uri.parse(url))
-          .timeout(AppConstants.fetchTimeout);
-      request.followRedirects = true;
-      request.maxRedirects = 10;
-      if (isFreeWebNovel) {
-        debugPrint('[FreeWebNovel] Fetching: $url');
-        debugPrint('[FreeWebNovel] refererUrl: ${refererUrl ?? "(none)"}');
-        _freeWebNovelHeaders.forEach((key, value) {
-          request.headers.set(key, value);
-        });
-        if (refererUrl != null && refererUrl.trim().isNotEmpty) {
-          request.headers.set('Referer', refererUrl.trim());
-          debugPrint('[FreeWebNovel] Referer header set: ${refererUrl.trim()}');
-        }
-      } else {
-        request.headers
-          ..set('User-Agent', _desktopUserAgent)
-          ..set(
-            'Accept',
-            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          )
-          ..set('Accept-Language', 'en-US,en;q=0.5')
-          ..set('rsc', '1')
-          ..set(
-            'sec-ch-ua',
-            '"Chromium";v="148", "Google Chrome";v="148", '
-                '"Not/A)Brand";v="99"',
-          )
-          ..set('sec-ch-ua-mobile', '?0')
-          ..set('sec-ch-ua-platform', '"macOS"')
-          ..set('sec-fetch-dest', 'empty')
-          ..set('sec-fetch-mode', 'cors')
-          ..set('sec-fetch-site', 'same-origin');
-        if (refererUrl != null && refererUrl.trim().isNotEmpty) {
-          request.headers.set('Referer', refererUrl.trim());
-        }
-      }
-
-      final response = await request.close().timeout(AppConstants.fetchTimeout);
-
-      // Resolve the final URL after following all redirects.
-      String finalUrl = url;
-      if (response.redirects.isNotEmpty) {
-        final lastLocation = response.redirects.last.location;
-        // location may be relative; resolve it against the previous URL.
-        finalUrl = Uri.parse(url).resolve(lastLocation.toString()).toString();
-      }
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception('HTTP ${response.statusCode}: failed to fetch $url');
-      }
-
-      final contentType = response.headers.contentType;
-      final charset = contentType?.charset?.toLowerCase() ?? 'utf-8';
-
-      final bodyBytes = await response
-          .expand((chunk) => chunk)
-          .toList()
-          .timeout(AppConstants.fetchTimeout);
-      final bytes = Uint8List.fromList(bodyBytes);
-
-      final String body;
-      if (charset == 'utf-8' || charset == 'utf8') {
-        body = utf8.decode(bytes, allowMalformed: true);
-      } else {
-        body = latin1.decode(bytes);
-      }
-
-      var article = _parser.parse(body, finalUrl);
-      if (article.paragraphs.isEmpty) {
-        final renderedBody = await PlatformService.renderUrlToHtml(
-          finalUrl,
-          refererUrl: refererUrl,
-        );
-        if (renderedBody != null && renderedBody.trim().isNotEmpty) {
-          final renderedArticle = _parser.parse(renderedBody, finalUrl);
-          if (renderedArticle.paragraphs.isNotEmpty) {
-            article = renderedArticle;
-          }
-        }
-      }
-      if (article.paragraphs.isEmpty) {
-        throw Exception('No readable content found at $finalUrl');
-      }
-      return (article: article, finalUrl: finalUrl);
-    } finally {
-      client.close(force: false);
+    final article = _parser.parse(fetched.html, fetched.finalUrl);
+    if (article.paragraphs.isEmpty) {
+      throw Exception('No readable content found at ${fetched.finalUrl}');
     }
+    return (article: article, finalUrl: fetched.finalUrl);
   }
 
   /// Fetches a chapter from websites like novelarrow.com via their API.
@@ -199,7 +96,8 @@ class RemoteArticleSource {
     );
 
     // Build the API URL
-    final apiUrl = 'https://$domain/api-web/novels/$novelSlug/chapters/$chapterSlug';
+    final apiUrl =
+        'https://$domain/api-web/novels/$novelSlug/chapters/$chapterSlug';
     debugPrint('[APIFetch] API URL: $apiUrl');
 
     // Build headers - use the previous chapter's web URL as referer

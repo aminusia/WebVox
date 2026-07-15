@@ -38,4 +38,76 @@ class PlatformService {
       return null;
     }
   }
+
+  /// Shows a full-screen interactive WebView dialog so the user can solve a
+  /// Cloudflare challenge or interact with a CSR/PWA site.
+  /// Returns the final page HTML after the user taps "Done", or null if
+  /// the dialog was dismissed without completing.
+  static Future<String?> showInteractiveWebView(
+    String url, {
+    String? refererUrl,
+  }) async {
+    if (!_isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<String>('showInteractiveWebView', {
+        'url': url,
+        if (refererUrl != null && refererUrl.trim().isNotEmpty)
+          'refererUrl': refererUrl.trim(),
+      });
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Fetches a URL using a persistent WebView that maintains cookies and
+  /// session state across requests. Automatically handles Cloudflare
+  /// challenges by surfacing the WebView for user interaction, then hides
+  /// it again once the real page loads.
+  ///
+  /// Returns `({html, finalUrl})` or `null` when the fetch was cancelled
+  /// or the platform is not Android.
+  static Future<({String html, String finalUrl})?> fetchWithWebView(
+    String url, {
+    String? refererUrl,
+  }) async {
+    if (!_isAndroid) return null;
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>('fetchWithWebView', {
+            'url': url,
+            if (refererUrl != null && refererUrl.trim().isNotEmpty)
+              'refererUrl': refererUrl.trim(),
+          });
+      if (raw == null) return null;
+      final html = raw['html'] as String?;
+      final finalUrl = raw['finalUrl'] as String? ?? url;
+      if (html == null || html.isEmpty) return null;
+      // Backstop: never return a Cloudflare interstitial to the reader.
+      if (_looksLikeCloudflareInterstitial(html)) {
+        debugPrint(
+          '[PlatformService] Rejecting CF interstitial HTML for $finalUrl',
+        );
+        return null;
+      }
+      return (html: html, finalUrl: finalUrl);
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Returns true if the HTML looks like a Cloudflare challenge/interstitial
+  /// page (e.g. "Verification successful. Waiting for … to respond") that
+  /// must never be rendered as the article. This is a last-resort backstop
+  /// in case the native layer still passes one through.
+  static bool _looksLikeCloudflareInterstitial(String html) {
+    final lower = html.toLowerCase();
+    return lower.contains('verification successful') &&
+            lower.contains('waiting for') ||
+        lower.contains('cf-chl') ||
+        lower.contains('cf-browser-verification') ||
+        lower.contains('challenges.cloudflare.com') ||
+        (lower.contains('just a moment') && lower.contains('cloudflare')) ||
+        (lower.contains('checking your browser') &&
+            lower.contains('cloudflare'));
+  }
 }

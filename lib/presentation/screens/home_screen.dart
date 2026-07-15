@@ -102,7 +102,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       if (!mounted) return;
       await Navigator.of(context).push(
         PageRouteBuilder(
-          pageBuilder: (_, __, ___) => ReaderScreen(article: article),
+        pageBuilder: (_, __, ___) => ReaderScreen(article: article),
           transitionDuration: const Duration(milliseconds: 220),
           reverseTransitionDuration: const Duration(milliseconds: 180),
           transitionsBuilder: (_, animation, __, child) {
@@ -149,7 +149,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 
   Future<void> _openArticle(Article article) async {
-    await ref.read(settingsRepositoryProvider).setLastArticleUrl(article.url);
+    // The article's content may have been cleared from the cache while the
+    // entry stayed in the list; re-fetch it so the reader has something to show.
+    Article toOpen = article;
+    if (article.content.isEmpty) {
+      try {
+        toOpen = await ref
+            .read(articleRepositoryProvider)
+            .fetchArticle(article.url);
+      } catch (_) {
+        // Fall back to the stored title/url; the reader can surface a load error.
+      }
+    }
+
+    await ref.read(settingsRepositoryProvider).setLastArticleUrl(toOpen.url);
     if (!mounted) return;
 
     // final readingStateRepo = ref.read(readingStateRepositoryProvider);
@@ -282,14 +295,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
 
     // Show the Get Started page until the user has opened at least one article.
-    if (recentAsync.value?.isEmpty ?? true) {
-      return _GetStartedPage(
-        controller: _urlController,
-        isLoading: _isLoading,
-        error: _error,
-        onSubmit: _openUrl,
-      );
-    }
+    // if (recentAsync.value?.isEmpty ?? true) {
+    //   return _GetStartedPage(
+    //     controller: _urlController,
+    //     isLoading: _isLoading,
+    //     error: _error,
+    //     onSubmit: _openUrl,
+    //   );
+    // }
 
     return Scaffold(
       appBar: AppBar(
@@ -712,14 +725,11 @@ class _TitleAccordionState extends State<_TitleAccordion> {
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount:
                       visibleArticles.length +
-                      (hasMore
-                          ? 1
-                          : 0), // +1 for "Show more/less" button
+                      (hasMore ? 1 : 0), // +1 for "Show more/less" button
                   itemBuilder: (context, index) {
                     if (index == visibleArticles.length && hasMore) {
                       return TextButton(
-                        onPressed: () =>
-                            setState(() => _showAll = !_showAll),
+                        onPressed: () => setState(() => _showAll = !_showAll),
                         child: Text(
                           _showAll
                               ? 'Show less'

@@ -26,14 +26,26 @@ class BookmarksScreen extends ConsumerWidget {
                           (_, i) => _BookmarkTile(
                             article: articles[i],
                             onTap: () async {
+                              // Content may have been cleared from the cache
+                              // while the bookmark stayed; re-fetch if needed.
+                              Article toOpen = articles[i];
+                              if (toOpen.content.isEmpty) {
+                                try {
+                                  toOpen = await ref
+                                      .read(articleRepositoryProvider)
+                                      .fetchArticle(toOpen.url);
+                                } catch (_) {
+                                  // Fall back to stored title/url.
+                                }
+                              }
                               await ref
                                   .read(settingsRepositoryProvider)
-                                  .setLastArticleUrl(articles[i].url);
+                                  .setLastArticleUrl(toOpen.url);
                               if (!context.mounted) return;
                               await Navigator.of(context).push(
                                 MaterialPageRoute(
                                   builder:
-                                      (_) => ReaderScreen(article: articles[i]),
+                                      (_) => ReaderScreen(article: toOpen),
                                 ),
                               );
                               ref.read(bookmarksProvider.notifier).load();
