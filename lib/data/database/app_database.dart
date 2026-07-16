@@ -192,7 +192,7 @@ class AppDatabase {
       await db.execute('ALTER TABLE bookmarks ADD COLUMN series_id TEXT');
       await db.execute('ALTER TABLE bookmarks ADD COLUMN title TEXT');
       await db.execute('ALTER TABLE bookmarks ADD COLUMN url TEXT');
-      
+
       // Migrate existing bookmarks: populate id, title, url from articles
       // Use COALESCE to provide fallback values for deleted articles
       await db.rawUpdate('''
@@ -202,7 +202,7 @@ class AppDatabase {
           url = COALESCE((SELECT url FROM articles WHERE id = bookmarks.article_id), ''),
           series_id = (SELECT series_id FROM articles WHERE id = bookmarks.article_id)
       ''');
-      
+
       // Make article_id nullable (we can't change PK directly in SQLite, so rebuild)
       await db.execute('''
         CREATE TABLE bookmarks_new (
@@ -220,13 +220,13 @@ class AppDatabase {
       ''');
       await db.execute('DROP TABLE bookmarks');
       await db.execute('ALTER TABLE bookmarks_new RENAME TO bookmarks');
-      
+
       // Add new columns to read_history
       await db.execute('ALTER TABLE read_history ADD COLUMN id TEXT');
       await db.execute('ALTER TABLE read_history ADD COLUMN series_id TEXT');
       await db.execute('ALTER TABLE read_history ADD COLUMN title TEXT');
       await db.execute('ALTER TABLE read_history ADD COLUMN url TEXT');
-      
+
       // Migrate existing read_history: populate id, title, url from articles
       await db.rawUpdate('''
         UPDATE read_history SET 
@@ -235,7 +235,7 @@ class AppDatabase {
           url = COALESCE((SELECT url FROM articles WHERE id = read_history.article_id), ''),
           series_id = (SELECT series_id FROM articles WHERE id = read_history.article_id)
       ''');
-      
+
       // Rebuild read_history table with nullable article_id
       await db.execute('''
         CREATE TABLE read_history_new (
@@ -254,6 +254,14 @@ class AppDatabase {
       ''');
       await db.execute('DROP TABLE read_history');
       await db.execute('ALTER TABLE read_history_new RENAME TO read_history');
+    }
+
+    if (oldVersion < 12) {
+      // Store the originally-requested URL (openedUrl) so redirected/shared
+      // links are recorded and displayed as the link the user actually opened.
+      await db.execute(
+        'ALTER TABLE articles ADD COLUMN opened_url TEXT',
+      );
     }
   }
 
@@ -289,7 +297,8 @@ class AppDatabase {
         prev_url TEXT,
         next_url TEXT,
         home_url TEXT,
-        series_id TEXT
+        series_id TEXT,
+        opened_url TEXT
       )
     ''');
 

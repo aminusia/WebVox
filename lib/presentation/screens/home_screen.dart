@@ -97,12 +97,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     try {
       final repo = ref.read(articleRepositoryProvider);
       final article = await repo.fetchArticle(url);
-      await ref.read(settingsRepositoryProvider).setLastArticleUrl(url);
+      await ref
+          .read(settingsRepositoryProvider)
+          .setLastArticleUrl(article.openedUrl ?? article.url);
 
       if (!mounted) return;
       await Navigator.of(context).push(
         PageRouteBuilder(
-        pageBuilder: (_, __, ___) => ReaderScreen(article: article),
+          pageBuilder: (_, __, ___) => ReaderScreen(article: article),
           transitionDuration: const Duration(milliseconds: 220),
           reverseTransitionDuration: const Duration(milliseconds: 180),
           transitionsBuilder: (_, animation, __, child) {
@@ -131,6 +133,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       }
     } catch (e) {
       if (!mounted) return;
+      debugPrint('[HomeScreen] Failed to open URL: $url, error: $e');
       setState(() => _error = 'We couldn\'t load the article from this URL.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -151,18 +154,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Future<void> _openArticle(Article article) async {
     // The article's content may have been cleared from the cache while the
     // entry stayed in the list; re-fetch it so the reader has something to show.
+    // Re-open via the originally-requested link (openedUrl) when present so a
+    // redirected/shared link is followed again exactly as the user opened it.
     Article toOpen = article;
     if (article.content.isEmpty) {
       try {
         toOpen = await ref
             .read(articleRepositoryProvider)
-            .fetchArticle(article.url);
+            .fetchArticle(article.openedUrl ?? article.url);
       } catch (_) {
         // Fall back to the stored title/url; the reader can surface a load error.
       }
     }
 
-    await ref.read(settingsRepositoryProvider).setLastArticleUrl(toOpen.url);
+    await ref
+        .read(settingsRepositoryProvider)
+        .setLastArticleUrl(toOpen.openedUrl ?? toOpen.url);
     if (!mounted) return;
 
     // final readingStateRepo = ref.read(readingStateRepositoryProvider);

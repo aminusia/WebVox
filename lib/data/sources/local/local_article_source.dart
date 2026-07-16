@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import 'package:webvox/core/utils/title_extractor.dart';
@@ -74,60 +75,87 @@ class LocalArticleSource {
   }
 
   Future<void> insertOrUpdate(Article article) async {
-    final db = await _db;
-    final seriesId = await _resolveOrCreateSeriesId(
-      db,
-      article.url,
-      article.title,
-      seriesName:
-          article.homeUrl != null
-              ? Uri.parse(article.homeUrl!).pathSegments.last
-              : null,
-    );
-    final map = {...article.toMap(), 'series_id': seriesId};
-    await db.insert(
-      'articles',
-      map,
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
-    await db.update(
-      'articles',
-      map,
-      where: 'url = ?',
-      whereArgs: [article.url],
-    );
+    try {
+      final db = await _db;
+      final seriesId = await _resolveOrCreateSeriesId(
+        db,
+        article.url,
+        article.title,
+        seriesName: _lastPathSegmentOrNull(article.homeUrl),
+      );
+      final map = {
+        ...article.toMap(),
+        'series_id': seriesId,
+        'opened_url': article.openedUrl,
+      };
+      await db.insert(
+        'articles',
+        map,
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      await db.update(
+        'articles',
+        map,
+        where: 'url = ?',
+        whereArgs: [article.url],
+      );
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] insertOrUpdate failed for ${article.url}: $e\n$st');
+      rethrow;
+    }
+  }
+
+  /// Returns the last non-empty path segment of [url], or null if the URL has
+  /// no path (e.g. a bare domain like "https://novelhi.com/"). Used to derive
+  /// a series name from the home URL; null falls back to the article title.
+  static String? _lastPathSegmentOrNull(String? url) {
+    if (url == null || url.isEmpty) return null;
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    return segments.isNotEmpty ? segments.last : null;
   }
 
   Future<Article?> findByUrl(String url) async {
-    final db = await _db;
-    final rows = await db.rawQuery(
-      '''
-      SELECT $_cols
-      FROM articles a
-      LEFT JOIN bookmarks b ON b.article_id = a.id
-      WHERE a.url = ?
-      LIMIT 1
-      ''',
-      [url],
-    );
-    if (rows.isEmpty) return null;
-    return Article.fromMap(rows.first);
+    try {
+      final db = await _db;
+      final rows = await db.rawQuery(
+        '''
+        SELECT $_cols
+        FROM articles a
+        LEFT JOIN bookmarks b ON b.article_id = a.id
+        WHERE a.url = ?
+        LIMIT 1
+        ''',
+        [url],
+      );
+      if (rows.isEmpty) return null;
+      return Article.fromMap(rows.first);
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] findByUrl failed (url=$url): $e\n$st');
+      rethrow;
+    }
   }
 
   Future<Article?> findById(String id) async {
-    final db = await _db;
-    final rows = await db.rawQuery(
-      '''
-      SELECT $_cols
-      FROM articles a
-      LEFT JOIN bookmarks b ON b.article_id = a.id
-      WHERE a.id = ?
-      LIMIT 1
-      ''',
-      [id],
-    );
-    if (rows.isEmpty) return null;
-    return Article.fromMap(rows.first);
+    try {
+      final db = await _db;
+      final rows = await db.rawQuery(
+        '''
+        SELECT $_cols
+        FROM articles a
+        LEFT JOIN bookmarks b ON b.article_id = a.id
+        WHERE a.id = ?
+        LIMIT 1
+        ''',
+        [id],
+      );
+      if (rows.isEmpty) return null;
+      return Article.fromMap(rows.first);
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] findById failed (id=$id): $e\n$st');
+      rethrow;
+    }
   }
 
   /// Shared column list (excluding created_at) that builds an Article from a
@@ -149,141 +177,191 @@ class LocalArticleSource {
   ''';
 
   Future<List<Article>> getRecent() async {
-    final db = await _db;
-    final rows = await db.rawQuery('''
-      SELECT $_colsDecoupled,
-             COALESCE(MAX(a.created_at), MAX(src.read_at)) AS created_at,
-             MAX(CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END) AS is_bookmarked
-      FROM read_history src
-      LEFT JOIN articles a ON a.id = src.article_id
-      LEFT JOIN bookmarks b ON b.article_id = src.article_id
-      GROUP BY src.url
-      ORDER BY MAX(src.read_at) DESC
-      ''');
-    return rows.map(Article.fromMap).toList();
+    try {
+      final db = await _db;
+      final rows = await db.rawQuery('''
+        SELECT $_colsDecoupled,
+               COALESCE(MAX(a.created_at), MAX(src.read_at)) AS created_at,
+               MAX(CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END) AS is_bookmarked
+        FROM read_history src
+        LEFT JOIN articles a ON a.id = src.article_id
+        LEFT JOIN bookmarks b ON b.article_id = src.article_id
+        GROUP BY src.url
+        ORDER BY MAX(src.read_at) DESC
+        ''');
+      return rows.map(Article.fromMap).toList();
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] getRecent failed: $e\n$st');
+      rethrow;
+    }
   }
 
   Future<List<Article>> getBookmarks() async {
-    final db = await _db;
-    final rows = await db.rawQuery('''
-      SELECT $_colsDecoupled,
-             COALESCE(MAX(a.created_at), MAX(src.bookmarked_at)) AS created_at,
-             1 AS is_bookmarked
-      FROM bookmarks src
-      LEFT JOIN articles a ON a.id = src.article_id
-      GROUP BY src.url
-      ORDER BY MAX(src.bookmarked_at) DESC
-      ''');
-    return rows.map(Article.fromMap).toList();
+    try {
+      final db = await _db;
+      final rows = await db.rawQuery('''
+        SELECT $_colsDecoupled,
+               COALESCE(MAX(a.created_at), MAX(src.bookmarked_at)) AS created_at,
+               1 AS is_bookmarked
+        FROM bookmarks src
+        LEFT JOIN articles a ON a.id = src.article_id
+        GROUP BY src.url
+        ORDER BY MAX(src.bookmarked_at) DESC
+        ''');
+      return rows.map(Article.fromMap).toList();
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] getBookmarks failed: $e\n$st');
+      rethrow;
+    }
   }
 
   Future<void> updateBookmark(String id, {required bool isBookmarked}) async {
-    final db = await _db;
-    if (isBookmarked) {
-      // The bookmarks table stores title/url/series_id independently of the
-      // articles table (migration v11), so populate them here from the article.
-      final article = await findById(id);
-      await db.insert('bookmarks', {
-        'id': id,
-        'article_id': id,
-        'series_id': article?.seriesId,
-        'title': article?.title ?? '',
-        'url': article?.url ?? '',
-        'bookmarked_at': DateTime.now().millisecondsSinceEpoch,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    } else {
-      await db.delete('bookmarks', where: 'article_id = ?', whereArgs: [id]);
+    try {
+      final db = await _db;
+      if (isBookmarked) {
+        // The bookmarks table stores title/url/series_id independently of the
+        // articles table (migration v11), so populate them here from the article.
+        final article = await findById(id);
+        await db.insert('bookmarks', {
+          'id': id,
+          'article_id': id,
+          'series_id': article?.seriesId,
+          'title': article?.title ?? '',
+          'url': article?.openedUrl ?? article?.url ?? '',
+          'bookmarked_at': DateTime.now().millisecondsSinceEpoch,
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      } else {
+        await db.delete('bookmarks', where: 'article_id = ?', whereArgs: [id]);
+      }
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] updateBookmark failed (id=$id, isBookmarked=$isBookmarked): $e\n$st');
+      rethrow;
     }
   }
 
   Future<void> markUserRead(String id) async {
-    final db = await _db;
-    // The read_history table stores title/url/series_id independently of the
-    // articles table (migration v11), so populate them here from the article.
-    final article = await findById(id);
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await db.insert(
-      'read_history',
-      {
-        'id': id,
-        'article_id': id,
-        'series_id': article?.seriesId,
-        'title': article?.title ?? '',
-        'url': article?.url ?? '',
-        'read_at': now,
-        'is_completed': 0,
-      },
-      conflictAlgorithm:
-          ConflictAlgorithm
-              .ignore, // don't reset completion if already recorded
-    );
-    // Always bump read_at so it bubbles to top in history.
-    await db.rawUpdate(
-      'UPDATE read_history SET read_at = ? WHERE article_id = ?',
-      [now, id],
-    );
+    try {
+      final db = await _db;
+      // The read_history table stores title/url/series_id independently of the
+      // articles table (migration v11), so populate them here from the article.
+      final article = await findById(id);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await db.insert(
+        'read_history',
+        {
+          'id': id,
+          'article_id': id,
+          'series_id': article?.seriesId,
+          'title': article?.title ?? '',
+          'url': article?.openedUrl ?? article?.url ?? '',
+          'read_at': now,
+          'is_completed': 0,
+        },
+        conflictAlgorithm:
+            ConflictAlgorithm
+                .ignore, // don't reset completion if already recorded
+      );
+      // Always bump read_at so it bubbles to top in history.
+      await db.rawUpdate(
+        'UPDATE read_history SET read_at = ? WHERE article_id = ?',
+        [now, id],
+      );
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] markUserRead failed (id=$id): $e\n$st');
+      rethrow;
+    }
   }
 
   Future<void> markCompleted(String id) async {
-    final db = await _db;
-    await db.rawUpdate(
-      'UPDATE read_history SET is_completed = 1 WHERE article_id = ?',
-      [id],
-    );
+    try {
+      final db = await _db;
+      await db.rawUpdate(
+        'UPDATE read_history SET is_completed = 1 WHERE article_id = ?',
+        [id],
+      );
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] markCompleted failed (id=$id): $e\n$st');
+      rethrow;
+    }
   }
 
   /// Returns true when [id] is the most-recently-read article AND it has
   /// not been marked as completed (i.e. the user didn't reach the next page).
   Future<bool> isLastUncompletedRead(String id) async {
-    final db = await _db;
-    final rows = await db.rawQuery(
-      'SELECT article_id, is_completed FROM read_history ORDER BY read_at DESC LIMIT 1',
-    );
-    if (rows.isEmpty) return false;
-    final lastId = rows.first['article_id'] as String;
-    final isCompleted = (rows.first['is_completed'] as int? ?? 0) == 1;
-    return lastId == id && !isCompleted;
+    try {
+      final db = await _db;
+      final rows = await db.rawQuery(
+        'SELECT article_id, is_completed FROM read_history ORDER BY read_at DESC LIMIT 1',
+      );
+      if (rows.isEmpty) return false;
+      final lastId = rows.first['article_id'] as String;
+      final isCompleted = (rows.first['is_completed'] as int? ?? 0) == 1;
+      return lastId == id && !isCompleted;
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] isLastUncompletedRead failed (id=$id): $e\n$st');
+      rethrow;
+    }
   }
 
   Future<void> removeFromHistory(String id) async {
-    final db = await _db;
-    await db.delete('read_history', where: 'article_id = ?', whereArgs: [id]);
+    try {
+      final db = await _db;
+      await db.delete('read_history', where: 'article_id = ?', whereArgs: [id]);
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] removeFromHistory failed (id=$id): $e\n$st');
+      rethrow;
+    }
   }
 
   Future<void> delete(String id) async {
-    final db = await _db;
-    await db.delete('articles', where: 'id = ?', whereArgs: [id]);
-    await db.delete('reading_states', where: 'article_id = ?', whereArgs: [id]);
-    await db.delete('bookmarks', where: 'article_id = ?', whereArgs: [id]);
-    await db.delete('read_history', where: 'article_id = ?', whereArgs: [id]);
+    try {
+      final db = await _db;
+      await db.delete('articles', where: 'id = ?', whereArgs: [id]);
+      await db.delete('reading_states', where: 'article_id = ?', whereArgs: [id]);
+      await db.delete('bookmarks', where: 'article_id = ?', whereArgs: [id]);
+      await db.delete('read_history', where: 'article_id = ?', whereArgs: [id]);
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] delete failed (id=$id): $e\n$st');
+      rethrow;
+    }
   }
 
   Future<int> count() async {
-    final db = await _db;
-    final result = await db.rawQuery('SELECT COUNT(*) as cnt FROM articles');
-    return (result.first['cnt'] as int?) ?? 0;
+    try {
+      final db = await _db;
+      final result = await db.rawQuery('SELECT COUNT(*) as cnt FROM articles');
+      return (result.first['cnt'] as int?) ?? 0;
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] count failed: $e\n$st');
+      rethrow;
+    }
   }
 
   Future<void> pruneOldest(int keepCount) async {
-    final db = await _db;
-    await db.rawDelete(
-      '''
-      DELETE FROM articles
-      WHERE id IN (
-        SELECT id FROM articles
-        WHERE id NOT IN (SELECT article_id FROM bookmarks)
-        ORDER BY created_at ASC
-        LIMIT MAX(0,
-          (SELECT COUNT(*) FROM articles WHERE id NOT IN (SELECT article_id FROM bookmarks)) - ?
+    try {
+      final db = await _db;
+      await db.rawDelete(
+        '''
+        DELETE FROM articles
+        WHERE id IN (
+          SELECT id FROM articles
+          WHERE id NOT IN (SELECT article_id FROM bookmarks)
+          ORDER BY created_at ASC
+          LIMIT MAX(0,
+            (SELECT COUNT(*) FROM articles WHERE id NOT IN (SELECT article_id FROM bookmarks)) - ?
+          )
         )
-      )
-      ''',
-      [keepCount],
-    );
-    // Clean up orphaned reading_states for deleted articles.
-    await db.rawDelete(
-      'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
-    );
+        ''',
+        [keepCount],
+      );
+      // Clean up orphaned reading_states for deleted articles.
+      await db.rawDelete(
+        'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
+      );
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] pruneOldest failed (keepCount=$keepCount): $e\n$st');
+      rethrow;
+    }
     // NOTE: read_history rows are intentionally preserved. They are decoupled
     // from the articles cache (they store their own title/url/series_id), so
     // the Recent list must survive pruning.
@@ -292,40 +370,55 @@ class LocalArticleSource {
   /// Delete all non-bookmarked articles. Returns the number of rows deleted.
   /// Only deletes from articles table (cache). Does NOT touch read_history or bookmarks.
   Future<int> deleteNonBookmarked() async {
-    final db = await _db;
-    final count = await db.rawDelete(
-      'DELETE FROM articles WHERE id NOT IN (SELECT article_id FROM bookmarks)',
-    );
-    // Clean up orphaned reading_states for deleted articles
-    await db.rawDelete(
-      'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
-    );
-    return count;
+    try {
+      final db = await _db;
+      final count = await db.rawDelete(
+        'DELETE FROM articles WHERE id NOT IN (SELECT article_id FROM bookmarks)',
+      );
+      // Clean up orphaned reading_states for deleted articles
+      await db.rawDelete(
+        'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
+      );
+      return count;
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] deleteNonBookmarked failed: $e\n$st');
+      rethrow;
+    }
   }
 
   /// Clear all cached articles (from articles table only).
   /// Does NOT touch read_history (recent list) or bookmarks.
   /// Returns the number of rows deleted.
   Future<int> clearCachedArticles() async {
-    final db = await _db;
-    final count = await db.rawDelete('DELETE FROM articles');
-    // Clean up orphaned reading_states
-    await db.rawDelete(
-      'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
-    );
-    return count;
+    try {
+      final db = await _db;
+      final count = await db.rawDelete('DELETE FROM articles');
+      // Clean up orphaned reading_states
+      await db.rawDelete(
+        'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
+      );
+      return count;
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] clearCachedArticles failed: $e\n$st');
+      rethrow;
+    }
   }
 
   /// Returns all articles ordered by creation date descending (no limit).
   Future<List<Article>> getAll() async {
-    final db = await _db;
-    final rows = await db.rawQuery('''
-      SELECT $_cols
-      FROM articles a
-      LEFT JOIN bookmarks b ON b.article_id = a.id
-      ORDER BY a.created_at DESC
-      ''');
-    return rows.map(Article.fromMap).toList();
+    try {
+      final db = await _db;
+      final rows = await db.rawQuery('''
+        SELECT $_cols
+        FROM articles a
+        LEFT JOIN bookmarks b ON b.article_id = a.id
+        ORDER BY a.created_at DESC
+        ''');
+      return rows.map(Article.fromMap).toList();
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] getAll failed: $e\n$st');
+      rethrow;
+    }
   }
 
   // ─── Grouped queries ────────────────────────────────────────────────────
@@ -334,8 +427,9 @@ class LocalArticleSource {
   /// most-recently read first. Sourced from `read_history` directly so entries
   /// survive even when the cached `articles` row has been pruned/cleared.
   Future<List<TitleGroup>> getRecentGrouped() async {
-    final db = await _db;
-    final seriesRows = await db.rawQuery('''
+    try {
+      final db = await _db;
+      final seriesRows = await db.rawQuery('''
             SELECT rh.series_id AS series_id,
                    COALESCE(s.display_name, s.name, 'Uncategorized') AS series_name,
                    COALESCE(w.domain, '') AS website_domain,
@@ -347,40 +441,45 @@ class LocalArticleSource {
             ORDER BY last_read_at DESC
           ''');
 
-    final groups = <TitleGroup>[];
-    for (final sr in seriesRows) {
-      final seriesId = sr['series_id'] as String?;
-      final articleRows = await db.rawQuery(
-        '''
-              SELECT $_colsDecoupled,
-                     COALESCE(MAX(a.created_at), MAX(src.read_at)) AS created_at,
-                     MAX(CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END) AS is_bookmarked
-              FROM read_history src
-              LEFT JOIN articles a ON a.id = src.article_id
-              LEFT JOIN bookmarks b ON b.article_id = src.article_id
-              ${seriesId == null ? 'WHERE src.series_id IS NULL' : 'WHERE src.series_id = ?'}
-              GROUP BY src.url
-              ORDER BY MAX(src.read_at) DESC, COALESCE(MAX(a.created_at), MAX(src.read_at)) DESC
-            ''',
-        seriesId == null ? const [] : [seriesId],
-      );
-      groups.add(
-        TitleGroup(
-          titleId: seriesId ?? '',
-          titleName: sr['series_name'] as String,
-          websiteDomain: sr['website_domain'] as String,
-          articles: articleRows.map(Article.fromMap).toList(),
-        ),
-      );
+      final groups = <TitleGroup>[];
+      for (final sr in seriesRows) {
+        final seriesId = sr['series_id'] as String?;
+        final articleRows = await db.rawQuery(
+          '''
+                SELECT $_colsDecoupled,
+                       COALESCE(MAX(a.created_at), MAX(src.read_at)) AS created_at,
+                       MAX(CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END) AS is_bookmarked
+                FROM read_history src
+                LEFT JOIN articles a ON a.id = src.article_id
+                LEFT JOIN bookmarks b ON b.article_id = src.article_id
+                ${seriesId == null ? 'WHERE src.series_id IS NULL' : 'WHERE src.series_id = ?'}
+                GROUP BY src.url
+                ORDER BY MAX(src.read_at) DESC, COALESCE(MAX(a.created_at), MAX(src.read_at)) DESC
+              ''',
+          seriesId == null ? const [] : [seriesId],
+        );
+        groups.add(
+          TitleGroup(
+            titleId: seriesId ?? '',
+            titleName: sr['series_name'] as String,
+            websiteDomain: sr['website_domain'] as String,
+            articles: articleRows.map(Article.fromMap).toList(),
+          ),
+        );
+      }
+      return groups;
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] getRecentGrouped failed: $e\n$st');
+      rethrow;
     }
-    return groups;
   }
 
   /// Bookmarked articles grouped by series, ordered by most-recently-bookmarked first.
   /// Sourced from `bookmarks` directly so entries survive article-cache clearing.
   Future<List<TitleGroup>> getBookmarksGrouped() async {
-    final db = await _db;
-    final seriesRows = await db.rawQuery('''
+    try {
+      final db = await _db;
+      final seriesRows = await db.rawQuery('''
             SELECT bk.series_id AS series_id,
                    COALESCE(s.display_name, s.name, 'Uncategorized') AS series_name,
                    COALESCE(w.domain, '') AS website_domain,
@@ -392,91 +491,114 @@ class LocalArticleSource {
             ORDER BY last_bookmarked_at DESC
           ''');
 
-    final groups = <TitleGroup>[];
-    for (final sr in seriesRows) {
-      final seriesId = sr['series_id'] as String?;
-      final articleRows = await db.rawQuery(
-        '''
-              SELECT $_colsDecoupled,
-                     COALESCE(MAX(a.created_at), MAX(src.bookmarked_at)) AS created_at,
-                     1 AS is_bookmarked
-              FROM bookmarks src
-              LEFT JOIN articles a ON a.id = src.article_id
-              ${seriesId == null ? 'WHERE src.series_id IS NULL' : 'WHERE src.series_id = ?'}
-              GROUP BY src.url
-              ORDER BY MAX(src.bookmarked_at) DESC
-            ''',
-        seriesId == null ? const [] : [seriesId],
-      );
-      groups.add(
-        TitleGroup(
-          titleId: seriesId ?? '',
-          titleName: sr['series_name'] as String,
-          websiteDomain: sr['website_domain'] as String,
-          articles: articleRows.map(Article.fromMap).toList(),
-        ),
-      );
+      final groups = <TitleGroup>[];
+      for (final sr in seriesRows) {
+        final seriesId = sr['series_id'] as String?;
+        final articleRows = await db.rawQuery(
+          '''
+                SELECT $_colsDecoupled,
+                       COALESCE(MAX(a.created_at), MAX(src.bookmarked_at)) AS created_at,
+                       1 AS is_bookmarked
+                FROM bookmarks src
+                LEFT JOIN articles a ON a.id = src.article_id
+                ${seriesId == null ? 'WHERE src.series_id IS NULL' : 'WHERE src.series_id = ?'}
+                GROUP BY src.url
+                ORDER BY MAX(src.bookmarked_at) DESC
+              ''',
+          seriesId == null ? const [] : [seriesId],
+        );
+        groups.add(
+          TitleGroup(
+            titleId: seriesId ?? '',
+            titleName: sr['series_name'] as String,
+            websiteDomain: sr['website_domain'] as String,
+            articles: articleRows.map(Article.fromMap).toList(),
+          ),
+        );
+      }
+      return groups;
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] getBookmarksGrouped failed: $e\n$st');
+      rethrow;
     }
-    return groups;
   }
 
   // ─── Series management ───────────────────────────────────────────────────
 
   Future<void> updateSeriesName(String seriesId, String name) async {
-    final db = await _db;
-    await db.update(
-      'series',
-      {'display_name': name},
-      where: 'id = ?',
-      whereArgs: [seriesId],
-    );
+    try {
+      final db = await _db;
+      await db.update(
+        'series',
+        {'display_name': name},
+        where: 'id = ?',
+        whereArgs: [seriesId],
+      );
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] updateSeriesName failed (seriesId=$seriesId): $e\n$st');
+      rethrow;
+    }
   }
 
   /// Remove all read_history rows for [seriesId] (decoupled from articles) and
   /// delete the cached articles for that series if they are not bookmarked.
   Future<void> removeHistoryForSeries(String seriesId) async {
-    final db = await _db;
+    try {
+      final db = await _db;
 
-    // Remove the history entries themselves.
-    await db.delete('read_history', where: 'series_id = ?', whereArgs: [seriesId]);
+      // Remove the history entries themselves.
+      await db.delete(
+        'read_history',
+        where: 'series_id = ?',
+        whereArgs: [seriesId],
+      );
 
-    // Delete cached articles for this series if they're not bookmarked.
-    await db.rawDelete(
-      '''
-            DELETE FROM articles
-            WHERE series_id = ?
-            AND id NOT IN (SELECT article_id FROM bookmarks WHERE article_id IS NOT NULL)
-            ''',
-      [seriesId],
-    );
+      // Delete cached articles for this series if they're not bookmarked.
+      await db.rawDelete(
+        '''
+          DELETE FROM articles
+          WHERE series_id = ?
+          AND id NOT IN (SELECT article_id FROM bookmarks WHERE article_id IS NOT NULL)
+          ''',
+        [seriesId],
+      );
 
-    // Clean up orphaned reading_states.
-    await db.rawDelete(
-      'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
-    );
+      // Clean up orphaned reading_states.
+      await db.rawDelete(
+        'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
+      );
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] removeHistoryForSeries failed (seriesId=$seriesId): $e\n$st');
+      rethrow;
+    }
   }
 
   /// Remove all bookmark rows for [seriesId] (decoupled from articles) and
   /// delete the cached articles for that series if they are not in read history.
   Future<void> removeBookmarksForSeries(String seriesId) async {
-    final db = await _db;
+    try {
+      final db = await _db;
 
-    // Remove the bookmark entries themselves.
-    await db.delete('bookmarks', where: 'series_id = ?', whereArgs: [seriesId]);
+      // Remove the bookmark entries themselves.
+      await db.delete('bookmarks', where: 'series_id = ?', whereArgs: [seriesId]);
 
-    // Delete cached articles for this series if they're not in read history.
-    await db.rawDelete(
-      '''
-            DELETE FROM articles
-            WHERE series_id = ?
-            AND id NOT IN (SELECT article_id FROM read_history WHERE article_id IS NOT NULL)
-            ''',
-      [seriesId],
-    );
+      // Delete cached articles for this series if they're not in read history.
+      await db.rawDelete(
+        '''
+          DELETE FROM articles
+          WHERE series_id = ?
+          AND id NOT IN (SELECT article_id FROM read_history WHERE article_id IS NOT NULL)
+          ''',
+        [seriesId],
+      );
 
-    // Clean up orphaned reading_states.
-    await db.rawDelete(
-      'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
-    );
+      // Clean up orphaned reading_states.
+      await db.rawDelete(
+        'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
+      );
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] removeBookmarksForSeries failed (seriesId=$seriesId): $e\n$st');
+      rethrow;
+    }
   }
 }

@@ -14,6 +14,11 @@ class Article {
   final String? homeUrl;
   final String? seriesId; // FK to series table
 
+  /// The URL the user actually opened. May differ from [url] when the request
+  /// was redirected (e.g. a shared short/tracking link). Used when re-opening
+  /// so the original link is followed again. Falls back to [url] when null.
+  final String? openedUrl;
+
   /// True when this article was served from the local cache (not freshly fetched).
   /// Not persisted to DB — purely a runtime flag.
   final bool isCached;
@@ -32,6 +37,7 @@ class Article {
     this.nextUrl,
     this.homeUrl,
     this.seriesId,
+    this.openedUrl,
     this.isCached = false,
   });
 
@@ -52,6 +58,7 @@ class Article {
     String? nextUrl,
     String? homeUrl,
     String? seriesId,
+    String? openedUrl,
     bool? isCached,
   }) {
     return Article(
@@ -68,6 +75,7 @@ class Article {
       nextUrl: nextUrl ?? this.nextUrl,
       homeUrl: homeUrl ?? this.homeUrl,
       seriesId: seriesId ?? this.seriesId,
+      openedUrl: openedUrl ?? this.openedUrl,
       isCached: isCached ?? this.isCached,
     );
   }
@@ -101,6 +109,7 @@ class Article {
     nextUrl: map['next_url'] as String?,
     homeUrl: map['home_url'] as String?,
     seriesId: map['series_id'] as String?,
+    openedUrl: map['opened_url'] as String?,
     isCached: true, // loaded from local DB → served from cache
   );
 }

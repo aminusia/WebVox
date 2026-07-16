@@ -40,27 +40,31 @@ class RemoteArticleSource {
     String url, {
     String? refererUrl,
   }) async {
-    final uri = Uri.parse(url);
-    // novelarrow.com exposes a clean chapter API — use it directly to skip
-    // the WebView/Cloudflare dance entirely. WebView is the fallback below.
-    // if (uri.host == 'novelarrow.com' &&
-    //     uri.pathSegments.isNotEmpty &&
-    //     uri.pathSegments[0] == 'chapter') {
-    //   try {
-    //     return await _fetchChapterWithAPI(url, refererUrl: refererUrl);
-    //   } on Exception catch (e) {
-    //     debugPrint('[fetch] API path failed ($e), falling back to WebView');
-    //   }
-    // }
-
     final fetched = await PlatformService.fetchWithWebView(
       url,
       refererUrl: refererUrl,
     );
     if (fetched == null || fetched.html.trim().isEmpty) {
+      debugPrint(
+        '[remove.fetch] WebView fetch returned empty content for $url',
+      );
       throw Exception('Could not load content at $url');
     }
-    final article = _parser.parse(fetched.html, fetched.finalUrl);
+    debugPrint('[remove.fetch] WebView fetch returned ${fetched.html}');
+    var article = _parser.parse(fetched.html, fetched.finalUrl);
+    // The WebView may have returned the pre-hydration shell of a CSR/PWA site.
+    // Retry once — by now the persistent WebView has likely hydrated the
+    // article body (cookies/session are retained across calls).
+    if (article.paragraphs.isEmpty) {
+      debugPrint('[fetch] No paragraphs on first pass, retrying WebView fetch');
+      final retry = await PlatformService.fetchWithWebView(
+        url,
+        refererUrl: refererUrl,
+      );
+      if (retry != null && retry.html.trim().isNotEmpty) {
+        article = _parser.parse(retry.html, retry.finalUrl);
+      }
+    }
     if (article.paragraphs.isEmpty) {
       throw Exception('No readable content found at ${fetched.finalUrl}');
     }
@@ -70,6 +74,7 @@ class RemoteArticleSource {
   /// Fetches a chapter from websites like novelarrow.com via their API.
   /// The refererUrl should be the previous chapter's web URL (not API URL).
   /// For the first chapter, refererUrl can be null.
+  // ignore: unused_element
   Future<({ParsedArticle article, String finalUrl})> _fetchChapterWithAPI(
     String url, {
     String? refererUrl,

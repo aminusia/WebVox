@@ -133,14 +133,21 @@ class HtmlParser {
       'newsletter',
     ];
     final lower = cls.toLowerCase();
-    return noisy.any(
-      (n) =>
-          lower == n ||
-          lower.contains('-$n') ||
-          lower.contains('${n}_') ||
-          lower.contains('_$n') ||
-          lower.contains('$n-'),
-    );
+    // Split into space-separated tokens and match whole tokens only. A naive
+    // substring check wrongly removes e.g. class="read_style_1" (matches "ad_"
+    // inside "read_"), which would strip the entire <body> and lose content.
+    for (final token in lower.split(RegExp(r'\s+'))) {
+      for (final n in noisy) {
+        if (token == n ||
+            token.startsWith('$n-') ||
+            token.endsWith('-$n') ||
+            token.startsWith('${n}_') ||
+            token.endsWith('_$n')) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   String _extractTitle(Document document) {
@@ -238,6 +245,25 @@ class HtmlParser {
   }
 
   List<String> _extractParagraphs(Document document) {
+    // Some novel sites (e.g. novelhi.com) deliver chapter text ROT13-obfuscated
+    // and rely on a custom @font-face to render it readably in the browser. The
+    // raw DOM text is ROT13 and lives in <sent> elements inside an obfuscation
+    // container. Detect that and decode it directly.
+    final obfEl = document.querySelector(
+      '.novelhi-chapter-obf, [class*="chapter-obf"]',
+    );
+    if (obfEl != null) {
+      final paras = <String>[];
+      for (final node in obfEl.querySelectorAll('sent, p')) {
+        final t = _rot13(_innerText(node)).trim();
+        if (t.isNotEmpty) paras.add(t);
+      }
+      final cleaned = paras.where((p) => p.length > 1).toList();
+      if (cleaned.isNotEmpty) {
+        return _postProcessSingleParagraph(cleaned);
+      }
+    }
+
     Element? contentEl;
 
     for (final selector in _contentSelectors) {
@@ -323,6 +349,23 @@ class HtmlParser {
 
   String _innerText(Element element) {
     return element.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  /// ROT13 decode. Used by sites that ship chapter text obfuscated and rely on
+  /// a custom font to render it readably in the browser (the DOM text is ROT13).
+  String _rot13(String input) {
+    const a = 65, A = 97; // ASCII bounds for 'A' and 'a'
+    final buf = StringBuffer();
+    for (final rune in input.runes) {
+      if (rune >= 65 && rune <= 90) {
+        buf.writeCharCode(((rune - a + 13) % 26) + a);
+      } else if (rune >= 97 && rune <= 122) {
+        buf.writeCharCode(((rune - A + 13) % 26) + A);
+      } else {
+        buf.writeCharCode(rune);
+      }
+    }
+    return buf.toString();
   }
 
   int _calcReadTime(List<String> paragraphs) {

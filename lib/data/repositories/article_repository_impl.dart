@@ -37,6 +37,7 @@ class ArticleRepositoryImpl implements ArticleRepository {
         nextUrl: cached.nextUrl,
         homeUrl: cached.homeUrl,
         seriesId: cached.seriesId,
+        openedUrl: cached.openedUrl ?? url,
         isCached: true,
       );
       await _local.insertOrUpdate(refreshed);
@@ -65,6 +66,7 @@ class ArticleRepositoryImpl implements ArticleRepository {
           nextUrl: cachedFinal.nextUrl,
           homeUrl: cachedFinal.homeUrl,
           seriesId: cachedFinal.seriesId,
+          openedUrl: cachedFinal.openedUrl ?? url,
           isCached: true,
         );
         await _local.insertOrUpdate(refreshed);
@@ -86,6 +88,9 @@ class ArticleRepositoryImpl implements ArticleRepository {
       nextUrl: parsed.nextUrl,
       homeUrl: parsed.homeUrl,
       seriesId: parsed.seriesName != null ? null : null, // seriesId will be resolved in insertOrUpdate via homeUrl
+      // Preserve the originally-requested URL so redirects (shared short /
+      // tracking links) are recorded and displayed as the link the user opened.
+      openedUrl: finalUrl == url ? null : url,
     );
 
     await _local.insertOrUpdate(article);

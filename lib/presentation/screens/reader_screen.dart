@@ -433,12 +433,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
       return;
     }
 
+    // Show the loading snackbar before any async work that uses `context`.
     final loadingSnack = ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Loading…'),
         duration: Duration(seconds: 60),
       ),
     );
+
+    // Record this URL as the one the user opened (openedUrl) so a redirected
+    // link is stored/displayed as the link they actually entered.
+    await ref.read(settingsRepositoryProvider).setLastArticleUrl(url);
     try {
       await ref.read(articleReaderProvider.notifier).loadUrl(url);
       loadingSnack.close();

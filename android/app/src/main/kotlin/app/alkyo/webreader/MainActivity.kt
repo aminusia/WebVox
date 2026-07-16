@@ -30,18 +30,26 @@ private const val TAG = "WebVoxWV"
 class MainActivity : AudioServiceActivity() {
     private val channelName = "app.alkyo.webreader/system"
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val desktopUserAgent =
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
+
+    private val mobileUserAgent =
+        "Mozilla/5.0 (Linux; Android 10; K) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/148.0.0.0 Safari/537.36"
+            "Chrome/150.0.0.0 Mobile Safari/537.36"
+
     private val baseRenderHeaders = mapOf(
-        "rsc" to "1",
-        "sec-ch-ua" to "\"Chromium\";v=\"148\", \"Google Chrome\";v=\"148\", \"Not/A)Brand\";v=\"99\"",
-        "sec-ch-ua-mobile" to "?0",
-        "sec-ch-ua-platform" to "\"macOS\"",
-        "sec-fetch-dest" to "empty",
-        "sec-fetch-mode" to "cors",
-        "sec-fetch-site" to "same-origin"
+        // Natural mobile browser headers
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        "Accept-Language" to "en-US,en;q=0.9",
+        "Sec-Fetch-Dest" to "document",
+        "Sec-Fetch-Mode" to "navigate",
+        "Sec-Fetch-Site" to "none",
+        "Sec-Fetch-User" to "?1",
+        "Cache-Control" to "max-age=0",
+        "Upgrade-Insecure-Requests" to "1",
+        // Cookie/credential acceptance headers
+        "DNT" to "0",  // Do Not Track: 0=allow tracking, 1=do not track, null=unset
+        "Priority" to "u=4",  // Resource priority (u=urgent)
+        "TE" to "trailers"  // Transfer encoding
     )
 
     /** Single persistent WebView — reused across all fetchWithWebView calls. */
@@ -229,7 +237,7 @@ class MainActivity : AudioServiceActivity() {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    settings.userAgentString = desktopUserAgent
+                    settings.userAgentString = mobileUserAgent
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             mainHandler.postDelayed({ evaluateHtml() }, 3500)
@@ -320,7 +328,7 @@ class MainActivity : AudioServiceActivity() {
             webView.settings.javaScriptEnabled = true
             webView.settings.domStorageEnabled = true
             webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
-            webView.settings.userAgentString = desktopUserAgent
+            webView.settings.userAgentString = mobileUserAgent
             webViewRef = webView
 
             fun extractAndClose() {
@@ -401,7 +409,7 @@ class MainActivity : AudioServiceActivity() {
             )
             dialog.show()
 
-            val headers = mutableMapOf<String, String>()
+            val headers = baseRenderHeaders.toMutableMap()
             if (!refererUrl.isNullOrBlank()) headers["Referer"] = refererUrl.trim()
             webView.loadUrl(url, headers)
         }
@@ -414,7 +422,7 @@ class MainActivity : AudioServiceActivity() {
             it.settings.databaseEnabled = true
             it.settings.cacheMode = WebSettings.LOAD_DEFAULT
             it.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            it.settings.userAgentString = desktopUserAgent
+            it.settings.userAgentString = mobileUserAgent
             attachLoggingClient(it)
             // Attach to the hidden, window-hosted container so the WebView has a
             // valid window token and working DNS/network access.
@@ -456,18 +464,25 @@ class MainActivity : AudioServiceActivity() {
             var cfDialog: Dialog? = null
             var cfStatusLabel: TextView? = null
             var cfDoneBtn: Button? = null
-            var timeoutRunnable: Runnable? = null
             var pageLoads = 0
+            // Repeating poller used for CSR/PWA sites whose article body is
+            // injected by JS after onPageFinished. We keep probing every 2s
+            // until the content is ready, a CF challenge appears, or the
+            // result is sent.
+            var pollRunnable: Runnable? = null
             // Set true as soon as we observe any Cloudflare challenge resource
             // (challenges.cloudflare.com / turnstile / _cf_). This is the most
             // reliable CF signal because the challenge runs in an iframe whose
             // text may not appear in the main frame's innerText.
             var cfResourcesSeen = false
+            // Timestamp of last checkPage call to prevent rapid-fire polling
+            var lastCheckPageTime = 0L
 
             fun sendResult(html: String?, finalUrl: String) {
                 if (resultSent) return
                 resultSent = true
-                timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                pollRunnable = null
                 if (html != null) {
                     Log.d(TAG, "fetchWithWebView SUCCESS finalUrl=$finalUrl htmlLen=${html.length}")
                 } else {
@@ -478,23 +493,6 @@ class MainActivity : AudioServiceActivity() {
                     else null,
                 )
             }
-
-            timeoutRunnable = Runnable {
-                if (!resultSent) {
-                    // Only time out when NO Cloudflare challenge is involved.
-                    // Once the CF dialog is shown we wait indefinitely for the
-                    // user to press Done (verification can take as long as the
-                    // user needs). The dialog's back button still cancels.
-                    if (cfResourcesSeen) {
-                        Log.d(TAG, "fetchWithWebView: CF active — no timeout, waiting for Done")
-                        return@Runnable
-                    }
-                    Log.w(TAG, "fetchWithWebView TIMEOUT (30s) url=$url")
-                    cfDialog?.dismiss()
-                    sendResult(null, url)
-                }
-            }
-            mainHandler.postDelayed(timeoutRunnable!!, 30_000L)
 
             fun showCfDialog() {
                 if (cfDialog != null) return
@@ -613,20 +611,21 @@ class MainActivity : AudioServiceActivity() {
 
             fun checkPage() {
                 if (resultSent) return
-                // Once a Cloudflare challenge has been detected we stop probing
-                // entirely — the dialog is now manual: the user taps Done when
-                // verification is complete. No content detection happens until
-                // then (this also prevents the "Verification successful"
-                // interstitial from ever being extracted).
-                if (cfResourcesSeen) {
-                    Log.d(TAG, "checkPage skipped — CF dialog is manual (waiting for Done)")
+                // Guard against rapid-fire calls - enforce minimum 1.5s between calls
+                val now = System.currentTimeMillis()
+                if (now - lastCheckPageTime < 1500) {
+                    Log.d(TAG, "checkPage skipped (too frequent, ${now - lastCheckPageTime}ms since last)")
                     return
                 }
+                lastCheckPageTime = now
                 wv.evaluateJavascript("""
                     (() => {
                       try {
                         const txt = document.body?.innerText ?? '';
                         const lower = txt.toLowerCase();
+                        const title = (document.title || '').trim();
+                        const titleLower = title.toLowerCase();
+                        const currentUrl = window.location.href.toLowerCase();
                         // Cloudflare challenge / interstitial states — keep waiting.
                         const hasCF =
                           lower.includes('just a moment') ||
@@ -635,13 +634,40 @@ class MainActivity : AudioServiceActivity() {
                           lower.includes('enable javascript and cookies to continue') ||
                           lower.includes('verification successful') ||
                           lower.includes('waiting for') && lower.includes('to respond') ||
+                          titleLower.includes('just a moment') ||
+                          titleLower.includes('checking your browser') ||
+                          titleLower.includes('enable javascript and cookies to continue') ||
+                          currentUrl.includes('__cf_chl') ||
+                          currentUrl.includes('cf_challenge') ||
                           !!document.querySelector(
                             '#cf-challenge-running, .cf-browser-verification, ' +
                             '#challenge-running, iframe[src*="turnstile"], ' +
-                            '.cf-turnstile, #cf-challenge-form'
+                            '.cf-turnstile, #cf-challenge-form, [id*="turnstile"], ' +
+                            '.cf-browser-verification, div[style*="overflow:hidden"], ' +
+                            'div[style*="position:fixed"], div[style*="position: fixed"], ' +
+                            '[id*="cf-chl-widget"], [id*="cf-chl-"]'
                           );
                         if (hasCF) return 'cf';
-                        return txt.trim().length > 200 ? 'ready' : 'loading';
+                        // A real article has a non-empty title that is NOT the
+                        // CF placeholder, AND actual paragraph elements in a
+                        // content container (not just nav/sidebar shell text).
+                        // This avoids extracting the pre-hydration shell of a
+                        // CSR/PWA site before JS injects the chapter body.
+                        // The .novelhi-chapter-obf sent selector also matches
+                        // ROT13-obfuscated chapter text (decoded on the Dart
+                        // side), so those pages auto-extract without the user
+                        // tapping Done.
+                        const titleOk = title.length > 0 &&
+                          !titleLower.includes('just a moment') &&
+                          !titleLower.includes('attention required');
+                        const pCount = document.querySelectorAll(
+                          'article p, main p, [role="main"] p, ' +
+                          '.chapter-content p, .chapter-body p, .entry-content p, ' +
+                          '.post-content p, .article-content p, .content p, #content p, ' +
+                          '.novelhi-chapter-obf sent, .chapter-obf sent, sent'
+                        ).length;
+                        if (titleOk && pCount >= 2) return 'ready';
+                        return 'loading';
                       } catch(e) { return 'error:' + e; }
                     })()
                 """.trimIndent()) { value ->
@@ -649,22 +675,28 @@ class MainActivity : AudioServiceActivity() {
                     Log.d(TAG, "checkPage probe -> $decoded (url=${wv.url})")
                     when (decoded) {
                         "ready" -> {
-                            // No CF involved: background auto-extract is safe.
-                            if (cfDialog == null) {
-                                Log.d(TAG, "checkPage ready (background) — extracting HTML")
-                                wv.evaluateJavascript(
-                                    "(document.documentElement.outerHTML)",
-                                ) { raw ->
-                                    sendResult(decodeJsString(raw), wv.url ?: url)
-                                }
+                            // Real content is present (title + paragraphs, no
+                            // CF interstitial). Auto-extract and dismiss the
+                            // dialog automatically — the user never has to tap
+                            // Done. This covers normal articles AND ROT13-
+                            // obfuscated chapters (e.g. novelhi.com) whose
+                            // <sent> text is decoded on the Dart side.
+                            Log.d(TAG, "checkPage ready — auto-extracting HTML (title + paragraphs present, no CF)")
+                            if (cfDialog != null) cfDialog?.dismiss()
+                            wv.evaluateJavascript(
+                                "(document.documentElement.outerHTML)",
+                            ) { raw ->
+                                sendResult(decodeJsString(raw), wv.url ?: url)
                             }
-                            // Dialog mode (no CF): wait for user to tap Done
                         }
                         "cf" -> {
+                            // Still on a CF challenge — keep the dialog open and
+                            // keep waiting for the user to solve it.
                             if (cfDialog == null) {
                                 Log.i(TAG, "checkPage detected CF challenge")
                                 showCfDialog()
                             } else {
+                                // Dialog already shown, just update status
                                 cfStatusLabel?.text = "Complete the verification to continue…"
                             }
                         }
@@ -685,15 +717,59 @@ class MainActivity : AudioServiceActivity() {
 
                 override fun onPageFinished(view: WebView?, pageUrl: String?) {
                     Log.d(TAG, "onPageFinished (#$pageLoads) url=$pageUrl title=${view?.title}")
-                    // If a CF challenge is active, do NOT probe — the dialog is
-                    // manual and only the Done button extracts content.
-                    if (cfResourcesSeen) {
-                        Log.d(TAG, "onPageFinished: CF active, skipping probe (manual Done)")
-                        return
+                    // Cancel any existing poller to prevent multiple pollers running simultaneously
+                    pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                    // Check if this is a CF challenge page based on URL or title
+                    val isCfUrl = pageUrl?.contains("__cf_chl", ignoreCase = true) == true ||
+                        pageUrl?.contains("cf_challenge", ignoreCase = true) == true
+                    val isCfTitle = view?.title?.let { 
+                        it.contains("Just a moment", ignoreCase = true) ||
+                        it.contains("Checking your browser", ignoreCase = true) ||
+                        it.contains("Enable JavaScript", ignoreCase = true)
+                    } ?: false
+                    if (isCfUrl || isCfTitle) {
+                        Log.i(TAG, "CF challenge detected in onPageFinished: url=$pageUrl title=${view?.title}")
+                        if (cfDialog == null) showCfDialog()
+                    } else {
+                        // Also run a quick JS check for Turnstile/CF elements that might not reflect in title/URL
+                        view?.evaluateJavascript("""
+                            (() => {
+                              try {
+                                return !!document.querySelector(
+                                  'iframe[src*=\"turnstile\"], [id*=\"turnstile\"], [id*=\"cf-chl-widget\"], ' +
+                                  '.cf-turnstile, #cf-challenge-running, .cf-browser-verification'
+                                );
+                              } catch(e) { return false; }
+                            })()
+                        """.trimIndent()) { value ->
+                            if (decodeJsString(value) == "true") {
+                                Log.i(TAG, "CF challenge detected via JS element check in onPageFinished")
+                                if (cfDialog == null) showCfDialog()
+                            }
+                        }
                     }
-                    mainHandler.postDelayed({
-                        if (!resultSent) checkPage()
-                    }, 2_500)
+                    // Start a repeating poller. It runs whether or not a CF
+                    // challenge was detected: if real content becomes readable
+                    // (incl. ROT13 <sent> chapters) it auto-extracts and
+                    // dismisses the dialog; if a genuine challenge is still
+                    // pending it keeps waiting for the user to solve it.
+                    if (pollRunnable != null) {
+                        Log.d(TAG, "Poller already running, skipping start")
+                    } else {
+                        pollRunnable = object : Runnable {
+                            override fun run() {
+                                if (resultSent) return
+                                checkPage()
+                                // checkPage either sends the result (and dismisses
+                                // the dialog), shows/keeps the CF dialog, or logs
+                                // "waiting". Keep polling while still loading.
+                                if (!resultSent) {
+                                    mainHandler.postDelayed(this, 2_000)
+                                }
+                            }
+                        }
+                        mainHandler.postDelayed(pollRunnable!!, 2_500)
+                    }
                 }
 
                 override fun onReceivedError(
@@ -734,12 +810,35 @@ class MainActivity : AudioServiceActivity() {
                     request: WebResourceRequest?,
                 ): WebResourceResponse? {
                     val u = request?.url?.toString() ?: ""
-                    if (u.contains("cloudflare") || u.contains("turnstile") || u.contains("_cf_")) {
+                    // Only treat ACTUAL Cloudflare bot-challenge resources as a CF
+                    // signal. The generic "cloudflare" string also matches
+                    // harmless assets like email-decode.min.js (Cloudflare's
+                    // email-obfuscation script present on every page), which
+                    // would wrongly force the manual dialog and block the
+                    // automatic content extraction below.
+                    val isCfChallenge = u.contains("turnstile", ignoreCase = true) ||
+                        u.contains("challenges.cloudflare.com", ignoreCase = true) ||
+                        u.contains("_cf_chl", ignoreCase = true) ||
+                        u.contains("cf-chl", ignoreCase = true) ||
+                        u.contains("challenge-platform", ignoreCase = true) ||
+                        u.contains("cdn-cgi/challenge", ignoreCase = true) ||
+                        u.contains("cf-challenge", ignoreCase = true) ||
+                        u.contains("cfturnstile", ignoreCase = true) ||
+                        u.contains("0r.tfl", ignoreCase = true) ||
+                        u.contains("api.cloudflare.com", ignoreCase = true) ||
+                        u.contains("__cf_chl_rt_tk", ignoreCase = true) ||
+                        u.contains("cf_challenge", ignoreCase = true) ||
+                        u.contains("cf-chl-widget", ignoreCase = true) ||
+                        u.contains("turnstile.js", ignoreCase = true) ||
+                        u.contains("turnstile.min.js", ignoreCase = true)
+                    if (isCfChallenge) {
                         if (!cfResourcesSeen) {
                             cfResourcesSeen = true
                             Log.i(TAG, "CF challenge resource detected: $u")
                             // Force the interactive dialog so the user can solve
-                            // it and we never auto-extract the interstitial.
+                            // it. The repeating poller keeps running and will
+                            // auto-extract + dismiss the dialog once the real
+                            // content is present (no interstitial).
                             mainHandler.post { if (cfDialog == null) showCfDialog() }
                         }
                     }
@@ -750,7 +849,13 @@ class MainActivity : AudioServiceActivity() {
                     view: WebView?,
                     request: WebResourceRequest?,
                 ): Boolean {
-                    Log.d(TAG, "shouldOverrideUrlLoading url=${request?.url}")
+                    val reqUrl = request?.url?.toString() ?: ""
+                    // Block navigation during CF challenge - user must solve it first
+                    if (cfDialog != null) {
+                        Log.d(TAG, "shouldOverrideUrlLoading BLOCKED during CF challenge: $reqUrl")
+                        return true  // Block the navigation
+                    }
+                    Log.d(TAG, "shouldOverrideUrlLoading url=$reqUrl")
                     return false
                 }
             }

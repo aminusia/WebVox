@@ -146,7 +146,9 @@ class _ShareIntentWrapperState extends ConsumerState<_ShareIntentWrapper> {
     final repo = ref.read(articleRepositoryProvider);
     try {
       final article = await repo.fetchArticle(url);
-      await ref.read(settingsRepositoryProvider).setLastArticleUrl(url);
+      await ref
+          .read(settingsRepositoryProvider)
+          .setLastArticleUrl(article.openedUrl ?? article.url);
       // Mark article as read to add it to recent history
       await repo.markArticleRead(article.id);
       // Refresh recent articles provider
