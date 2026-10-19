@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:webvox/core/constants/app_constants.dart';
 import 'package:webvox/core/theme/app_theme.dart';
 import 'package:webvox/domain/entities/article.dart';
 import 'package:webvox/domain/entities/settings.dart';
@@ -7,6 +9,7 @@ import 'package:webvox/domain/entities/title_group.dart';
 import 'package:webvox/presentation/providers/providers.dart';
 import 'package:webvox/presentation/screens/reader_screen.dart';
 import 'package:webvox/presentation/screens/settings_screen.dart';
+import 'package:webvox/presentation/widgets/backup_restore_tile.dart';
 import 'package:webvox/presentation/widgets/tts_control_bar.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -35,6 +38,52 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _maybeResumeLastArticle(),
     );
+    // On a fresh install, offer to restore a backup.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeOfferRestore());
+  }
+
+  /// If there is no local data (fresh install / after reinstall), offer to
+  /// restore a backup from a folder chosen with the system picker.
+  Future<void> _maybeOfferRestore() async {
+    if (!mounted) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(AppConstants.prefBackupRestorePromptShown) ?? false) {
+      return;
+    }
+
+    final cached = await ref.read(articleRepositoryProvider).getAllCached();
+    if (cached.isNotEmpty) {
+      await prefs.setBool(AppConstants.prefBackupRestorePromptShown, true);
+      return;
+    }
+    if (!mounted) return;
+    await prefs.setBool(AppConstants.prefBackupRestorePromptShown, true);
+    if (!mounted) return;
+
+    final restore = await showDialog<bool>(
+      context: context,
+      builder:
+          (ctx) => AlertDialog(
+            title: const Text('Restore your data?'),
+            content: const Text(
+              'No reading history was found on this device. If you backed up '
+              'WebVox before, you can restore your library and settings.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Not now'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Restore'),
+              ),
+            ],
+          ),
+    );
+    if (restore == true && mounted) {
+      await runRestoreFlow(context);
+    }
   }
 
   /// If the user left off in the middle of a page last session, reopen it

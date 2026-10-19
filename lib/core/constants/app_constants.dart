@@ -28,6 +28,10 @@ class AppConstants {
   static const String prefReaderTutorialCompleted =
       'reader_screen_tutorial_completed';
 
+  // Backup prefs
+  static const String prefBackupRestorePromptShown =
+      'backup_restore_prompt_shown';
+
   static const String defaultTtsLanguage = 'en-US';
   static const double defaultTtsSpeed = 0.5;
   static const double defaultFontSize = 18.0;

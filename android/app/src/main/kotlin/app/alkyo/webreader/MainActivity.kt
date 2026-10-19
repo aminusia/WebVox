@@ -1,5 +1,6 @@
 package app.alkyo.webreader
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
@@ -9,6 +10,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -30,6 +32,10 @@ private const val TAG = "WebVoxWV"
 class MainActivity : AudioServiceActivity() {
     private val channelName = "app.alkyo.webreader/system"
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val backupManager by lazy { BackupManager(this) }
+    private var pendingBackupFolderResult: MethodChannel.Result? = null
+    private val reqPickBackupFolder = 7401
 
     private val mobileUserAgent =
         "Mozilla/5.0 (Linux; Android 10; K) " +
@@ -76,6 +82,135 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    /**
+     * Compact, bottom-anchored overlay used while a page is loading. It sits at
+     * the very bottom of the window (covering the reader's TTS "read bar",
+     * which is fine) so the reader stays usable while the WebView fetches in
+     * the background. The WebView is expanded to fullscreen only once the page
+     * actually needs user action (e.g. a Cloudflare verification).
+     */
+    private var compactContainer: FrameLayout? = null
+
+    /** Height of the compact loading strip, matching the Flutter read bar. */
+    private val readBarHeightDp = 60
+
+    private fun ensureCompactContainer(): FrameLayout {
+        return compactContainer ?: FrameLayout(this).also { container ->
+            val density = resources.displayMetrics.density
+            // Flush with the bottom edge — no side or bottom margins.
+            val params = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (readBarHeightDp * density).toInt(),
+                Gravity.BOTTOM,
+            )
+            container.layoutParams = params
+            container.visibility = ViewGroup.GONE
+            addContentView(container, params)
+            compactContainer = container
+            Log.d(TAG, "Compact WebView container created & attached to window")
+        }
+    }
+
+    /** Shows [webView] in the compact bottom strip (no header bar). */
+    private fun showCompactWebView(webView: WebView) {
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        val container = ensureCompactContainer()
+        container.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        container.visibility = ViewGroup.VISIBLE
+    }
+
+    /** Hides the compact strip and parks [webView] in the off-screen container. */
+    private fun hideCompactWebView(webView: WebView) {
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        compactContainer?.visibility = ViewGroup.GONE
+        ensureHiddenContainer().addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+    }
+
+    // ─── Fetch request serialization ─────────────────────────────────────────
+    // The WebView instance is shared by the reader and the background cache
+    // service. Running two loadUrl() calls concurrently makes the second page
+    // replace the first, so a request can end up returning the previous
+    // chapter (chapter 52 repeatedly instead of 53, 54, ...). Requests are
+    // therefore queued and executed one at a time.
+    private class FetchRequest(
+        val url: String,
+        val refererUrl: String?,
+        val result: MethodChannel.Result,
+    )
+
+    private val fetchQueue = java.util.ArrayDeque<FetchRequest>()
+    private var activeFetch: FetchRequest? = null
+
+    /** Probe used to classify the current page and count content words. */
+    private val pageProbeJs = """
+        (() => {
+          try {
+            const body = document.body;
+            const text = body ? (body.innerText || '') : '';
+            const lower = text.toLowerCase();
+            const title = (document.title || '').trim();
+            const titleLower = title.toLowerCase();
+            const currentUrl = (window.location.href || '').toLowerCase();
+            const sel =
+              'article, main, [role="main"], [itemprop="articleBody"], ' +
+              '.chapter-content, .chapter-body, .entry-content, .post-content, ' +
+              '.article-content, .content, #content, .novelhi-chapter-obf, ' +
+              '[class*="chapter-obf"]';
+            const el = document.querySelector(sel);
+            let content = '';
+            if (el) {
+              const sents = el.querySelectorAll('sent');
+              if (sents.length > 0) {
+                content = Array.from(sents).map(s => s.innerText || '').join(' ');
+              } else {
+                content = el.innerText || el.textContent || '';
+              }
+            }
+            if (!content.trim()) content = text;
+            const words = content.trim()
+              ? content.trim().split(/\s+/).filter(w => w.length > 0).length
+              : 0;
+            // A page with more than 200 words of article text is ready even if
+            // it also carries Cloudflare widgets/scripts (ads frequently embed
+            // them). Content wins over the CF heuristics.
+            if (words > 200) return 'ready:' + words;
+            const hasCf =
+              lower.includes('just a moment') ||
+              lower.includes('checking your browser') ||
+              lower.includes('verify you are human') ||
+              lower.includes('enable javascript and cookies to continue') ||
+              lower.includes('verification successful') ||
+              (lower.includes('waiting for') && lower.includes('to respond')) ||
+              titleLower.includes('just a moment') ||
+              titleLower.includes('checking your browser') ||
+              titleLower.includes('attention required') ||
+              currentUrl.includes('__cf_chl') ||
+              currentUrl.includes('cf_challenge') ||
+              !!document.querySelector(
+                '#cf-challenge-running, .cf-browser-verification, #challenge-running, ' +
+                '#cf-challenge-form, iframe[src*="turnstile"], .cf-turnstile, ' +
+                '[id*="cf-chl-widget"], [id*="cf-chl-"]'
+              );
+            if (hasCf) return 'cf';
+            return 'loading:' + words;
+          } catch (e) {
+            return 'error';
+          }
+        })()
+    """.trimIndent()
+
     /** Attaches a WebChromeClient that logs all console output (incl. CF). */
     private fun attachLoggingClient(webView: WebView) {
         webView.webChromeClient = object : WebChromeClient() {
@@ -91,6 +226,61 @@ class MainActivity : AudioServiceActivity() {
                 }
                 return true
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Keep the screen on while the app is in the foreground.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        backupManager.startAutoSchedule()
+    }
+
+    override fun onPause() {
+        backupManager.stopAutoSchedule()
+        // Persist a backup when leaving the app (throttled).
+        backupManager.maybeAutoBackup(force = true)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        super.onPause()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != reqPickBackupFolder) return
+        val pending = pendingBackupFolderResult
+        pendingBackupFolderResult = null
+        val uri = data?.data
+        if (resultCode == Activity.RESULT_OK && uri != null) {
+            try {
+                val name = backupManager.saveSelectedTree(uri)
+                pending?.success(mapOf("hasFolder" to true, "folderName" to name))
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to persist backup folder permission", e)
+                pending?.error("PICK_FAILED", e.message, null)
+            }
+        } else {
+            pending?.success(null)
+        }
+    }
+
+    private fun pickBackupFolder(result: MethodChannel.Result) {
+        if (pendingBackupFolderResult != null) {
+            result.error("BUSY", "A folder picker is already open", null)
+            return
+        }
+        pendingBackupFolderResult = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            )
+        }
+        try {
+            startActivityForResult(intent, reqPickBackupFolder)
+        } catch (e: Exception) {
+            pendingBackupFolderResult = null
+            result.error("UNAVAILABLE", e.message, null)
         }
     }
 
@@ -144,6 +334,38 @@ class MainActivity : AudioServiceActivity() {
                             result.error("INVALID_URL", "URL is required", null)
                         } else {
                             fetchWithWebView(url, refererUrl, result)
+                        }
+                    }
+                    "pickBackupFolder" -> pickBackupFolder(result)
+                    "getBackupInfo" -> result.success(backupManager.info())
+                    "backupNow" -> backupManager.backupNow { info ->
+                        if (info == null) {
+                            result.error("BACKUP_FAILED", "Could not create backup", null)
+                        } else {
+                            result.success(info)
+                        }
+                    }
+                    "listBackups" -> backupManager.listBackups { list ->
+                        result.success(list)
+                    }
+                    "restoreBackup" -> {
+                        val name = call.argument<String>("name")
+                        if (name.isNullOrBlank()) {
+                            result.error("INVALID_NAME", "Backup name is required", null)
+                        } else {
+                            backupManager.restoreBackup(name) { info ->
+                                val error = info?.get("error")
+                                if (info == null || error != null) {
+                                    result.error(
+                                        "RESTORE_FAILED",
+                                        error?.toString() ?: "Restore failed",
+                                        null,
+                                    )
+                                } else {
+                                    result.success(info)
+                                    backupManager.restartApp()
+                                }
+                            }
                         }
                     }
                     else -> result.notImplemented()
@@ -270,114 +492,168 @@ class MainActivity : AudioServiceActivity() {
         Log.d(TAG, "showInteractiveWebView START url=$url referer=${refererUrl ?: "(none)"}")
         mainHandler.post {
             var resultSent = false
-            var webViewRef: WebView? = null
+            var dialog: Dialog? = null
+            var statusLabel: TextView? = null
+            var doneBtn: Button? = null
+            var pollRunnable: Runnable? = null
+            var fullscreen = false
+            var pageFinished = false
+            val webView = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                settings.userAgentString = mobileUserAgent
+            }
+
+            fun destroyWebView() {
+                pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                pollRunnable = null
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                compactContainer?.visibility = ViewGroup.GONE
+                webView.stopLoading()
+                webView.destroy()
+            }
 
             fun sendResult(html: String?) {
                 if (resultSent) return
                 resultSent = true
+                dialog?.dismiss()
+                dialog = null
+                statusLabel = null
+                doneBtn = null
+                destroyWebView()
                 Log.d(TAG, "showInteractiveWebView result htmlLen=${html?.length ?: 0}")
                 result.success(html)
             }
 
-            val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-            dialog.setCancelable(true)
-            dialog.setCanceledOnTouchOutside(false)
-            // Cleanup only — result is sent by extractAndClose or cancel listener
-            dialog.setOnDismissListener {
-                webViewRef?.stopLoading()
-                webViewRef?.destroy()
-                webViewRef = null
-            }
-            // Back button press cancels and returns null
-            dialog.setOnCancelListener { sendResult(null) }
-
-            val dp = resources.displayMetrics.density
-
-            // ── Root layout ──────────────────────────────────────────────────
-            val root = LinearLayout(this)
-            root.orientation = LinearLayout.VERTICAL
-
-            // ── Top bar ──────────────────────────────────────────────────────
-            val topBar = LinearLayout(this)
-            topBar.orientation = LinearLayout.HORIZONTAL
-            topBar.setBackgroundColor(Color.parseColor("#1565C0"))
-            val pad = (12 * dp).toInt()
-            topBar.setPadding(pad * 2, pad, pad, pad)
-
-            val statusLabel = TextView(this)
-            statusLabel.text = "Loading page…"
-            statusLabel.setTextColor(Color.WHITE)
-            statusLabel.textSize = 14f
-            statusLabel.layoutParams = LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
-            )
-
-            val doneBtn = Button(this)
-            doneBtn.text = "Done"
-            doneBtn.setTextColor(Color.WHITE)
-            doneBtn.setBackgroundColor(Color.parseColor("#0D47A1"))
-            val btnPadH = (16 * dp).toInt()
-            val btnPadV = (4 * dp).toInt()
-            doneBtn.setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
-
-            topBar.addView(statusLabel)
-            topBar.addView(doneBtn)
-
-            // ── WebView ───────────────────────────────────────────────────────
-            val webView = WebView(this)
-            webView.settings.javaScriptEnabled = true
-            webView.settings.domStorageEnabled = true
-            webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
-            webView.settings.userAgentString = mobileUserAgent
-            webViewRef = webView
-
             fun extractAndClose() {
                 if (resultSent) return
-                try {
-                    webView.evaluateJavascript("(document.documentElement.outerHTML)") { raw ->
-                        val html = decodeJsString(raw)
-                        sendResult(html)
-                        mainHandler.post { if (dialog.isShowing) dialog.dismiss() }
+                webView.evaluateJavascript("(document.documentElement.outerHTML)") { raw ->
+                    sendResult(decodeJsString(raw))
+                }
+            }
+
+            fun expandToFullscreen() {
+                if (resultSent || fullscreen) return
+                fullscreen = true
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                compactContainer?.visibility = ViewGroup.GONE
+
+                val dp = resources.displayMetrics.density
+                val d = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                d.setCancelable(true)
+                d.setCanceledOnTouchOutside(false)
+                d.setOnCancelListener { sendResult(null) }
+                d.setOnDismissListener {
+                    dialog = null
+                    statusLabel = null
+                    doneBtn = null
+                    if (!resultSent) sendResult(null)
+                }
+                dialog = d
+
+                // ── Root layout ──────────────────────────────────────────────
+                val root = LinearLayout(this)
+                root.orientation = LinearLayout.VERTICAL
+
+                // ── Top bar (only created once the WebView is fullscreen) ────
+                val topBar = LinearLayout(this)
+                topBar.orientation = LinearLayout.HORIZONTAL
+                topBar.setBackgroundColor(Color.parseColor("#1565C0"))
+                val pad = (12 * dp).toInt()
+                topBar.setPadding(pad * 2, pad, pad, pad)
+
+                val label = TextView(this).apply {
+                    text = "Loading page…"
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                    )
+                }
+                statusLabel = label
+
+                val button = Button(this).apply {
+                    text = "Done"
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#0D47A1"))
+                    val bp = (16 * dp).toInt()
+                    setPadding(bp, (4 * dp).toInt(), bp, (4 * dp).toInt())
+                }
+                doneBtn = button
+                button.setOnClickListener { extractAndClose() }
+
+                topBar.addView(label)
+                topBar.addView(button)
+                root.addView(
+                    topBar,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                root.addView(
+                    webView,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+                    ),
+                )
+
+                d.setContentView(root)
+                d.window?.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                d.show()
+                d.window?.addFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                )
+            }
+
+            fun probe() {
+                if (resultSent) return
+                webView.evaluateJavascript(pageProbeJs) { value ->
+                    val decoded = decodeJsString(value)
+                    Log.d(TAG, "showInteractiveWebView probe -> $decoded (url=${webView.url})")
+                    when {
+                        decoded == null -> Unit
+                        decoded == "cf" -> {
+                            expandToFullscreen()
+                            statusLabel?.text = "Complete the verification to continue…"
+                        }
+                        decoded.startsWith("ready:") -> {
+                            // More than 200 words of content: extract and hide.
+                            extractAndClose()
+                        }
+                        else -> {
+                            if (pageFinished && !fullscreen) expandToFullscreen()
+                            statusLabel?.text = "Loading…"
+                        }
                     }
-                } catch (_: Exception) {
-                    sendResult(null)
-                    if (dialog.isShowing) dialog.dismiss()
                 }
             }
 
             webView.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(
+                    view: WebView?,
+                    pageUrl: String?,
+                    favicon: android.graphics.Bitmap?,
+                ) {
+                    pageFinished = false
+                }
+
                 override fun onPageFinished(view: WebView?, pageUrl: String?) {
                     Log.d(TAG, "showInteractiveWebView onPageFinished url=$pageUrl")
-                    mainHandler.postDelayed({
-                        if (!dialog.isShowing) return@postDelayed
-                        view?.evaluateJavascript("""
-                            (() => {
-                              try {
-                                const txt = document.body?.innerText ?? '';
-                                const hasCF =
-                                  txt.includes('Just a moment') ||
-                                  txt.includes('Checking your browser') ||
-                                  !!document.querySelector(
-                                    '#cf-challenge-running, .cf-browser-verification'
-                                  );
-                                if (hasCF) return 'cf';
-                                return txt.trim().length > 200 ? 'ready' : 'loading';
-                              } catch(e) { return 'error'; }
-                            })()
-                        """.trimIndent()) { value ->
-                            when (decodeJsString(value)) {
-                                "ready" -> {
-                                    statusLabel.text = "Page loaded — tap Done to continue"
-                                    doneBtn.setBackgroundColor(
-                                        Color.parseColor("#2E7D32"),
-                                    )
-                                }
-                                "cf" -> statusLabel.text =
-                                    "Complete the verification to continue…"
-                                else -> statusLabel.text = "Loading…"
-                            }
+                    pageFinished = true
+                    pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                    pollRunnable = object : Runnable {
+                        override fun run() {
+                            if (resultSent) return
+                            probe()
+                            if (!resultSent) mainHandler.postDelayed(this, 1_500)
                         }
-                    }, 2_500)
+                    }
+                    mainHandler.postDelayed(pollRunnable!!, 500)
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -386,28 +662,8 @@ class MainActivity : AudioServiceActivity() {
                 ): Boolean = false
             }
 
-            doneBtn.setOnClickListener { extractAndClose() }
-
-            root.addView(
-                topBar,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            root.addView(
-                webView,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
-                ),
-            )
-
-            dialog.setContentView(root)
-            dialog.window?.setLayout(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            dialog.show()
+            // While loading, only occupy the reader's read-bar height.
+            showCompactWebView(webView)
 
             val headers = baseRenderHeaders.toMutableMap()
             if (!refererUrl.isNullOrBlank()) headers["Referer"] = refererUrl.trim()
@@ -443,33 +699,42 @@ class MainActivity : AudioServiceActivity() {
         refererUrl: String?,
         result: MethodChannel.Result,
     ) {
+        // Serialize requests — see FetchRequest.
+        fetchQueue.addLast(FetchRequest(url, refererUrl, result))
+        if (activeFetch == null) runNextFetch()
+    }
+
+    private fun runNextFetch() {
+        val request = fetchQueue.pollFirst() ?: return
+        activeFetch = request
+        fetchWithWebViewInternal(request)
+    }
+
+    private fun fetchWithWebViewInternal(request: FetchRequest) {
+        val url = request.url
+        val refererUrl = request.refererUrl
+        val result = request.result
         Log.d(TAG, "fetchWithWebView START url=$url referer=${refererUrl ?: "(none)"}")
         mainHandler.post {
             val wv = ensureWebView()
-            // Ensure the WebView lives in the hidden window-attached container
-            // (not parentless) so DNS/network works. If it was in a CF dialog
-            // that got dismissed, move it back here.
-            if (wv.parent !is FrameLayout || wv.parent != hiddenContainer) {
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                ensureHiddenContainer().addView(
-                    wv,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    ),
-                )
-            }
+            // While loading the WebView only occupies the height of the reader's
+            // read bar. It is expanded to fullscreen only when the page actually
+            // needs user interaction (e.g. a Cloudflare verification).
+            showCompactWebView(wv)
 
             var resultSent = false
             var cfDialog: Dialog? = null
             var cfStatusLabel: TextView? = null
             var cfDoneBtn: Button? = null
             var pageLoads = 0
+            var pageFinished = false
+            var fullscreen = false
             // Repeating poller used for CSR/PWA sites whose article body is
             // injected by JS after onPageFinished. We keep probing every 2s
             // until the content is ready, a CF challenge appears, or the
             // result is sent.
             var pollRunnable: Runnable? = null
+            var timeoutRunnable: Runnable? = null
             // Set true as soon as we observe any Cloudflare challenge resource
             // (challenges.cloudflare.com / turnstile / _cf_). This is the most
             // reliable CF signal because the challenge runs in an iframe whose
@@ -483,6 +748,13 @@ class MainActivity : AudioServiceActivity() {
                 resultSent = true
                 pollRunnable?.let { mainHandler.removeCallbacks(it) }
                 pollRunnable = null
+                timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                timeoutRunnable = null
+                cfDialog?.dismiss()
+                cfDialog = null
+                cfStatusLabel = null
+                cfDoneBtn = null
+                hideCompactWebView(wv)
                 if (html != null) {
                     Log.d(TAG, "fetchWithWebView SUCCESS finalUrl=$finalUrl htmlLen=${html.length}")
                 } else {
@@ -492,12 +764,23 @@ class MainActivity : AudioServiceActivity() {
                     if (html != null) mapOf("html" to html, "finalUrl" to finalUrl)
                     else null,
                 )
+                activeFetch = null
+                mainHandler.post { runNextFetch() }
+            }
+
+            fun extractAndSend() {
+                if (resultSent) return
+                wv.evaluateJavascript("(document.documentElement.outerHTML)") { raw ->
+                    sendResult(decodeJsString(raw), wv.url ?: url)
+                }
             }
 
             fun showCfDialog() {
-                if (cfDialog != null) return
-                // Move the WebView out of the hidden container into the dialog.
+                if (cfDialog != null || resultSent) return
+                fullscreen = true
+                // Move the WebView out of the compact strip into the dialog.
                 (wv.parent as? ViewGroup)?.removeView(wv)
+                compactContainer?.visibility = ViewGroup.GONE
                 Log.i(TAG, "CF dialog SHOWN — user must solve challenge")
 
                 val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -564,41 +847,21 @@ class MainActivity : AudioServiceActivity() {
                             cfStatusLabel?.text = "Still verifying… please wait"
                             return@isTransitionalPage
                         }
-                        wv.evaluateJavascript("(document.documentElement.outerHTML)") { raw ->
-                            val html = decodeJsString(raw)
-                            val finalUrl = wv.url ?: url
-                            cfDialog?.dismiss()   // triggers onDismissListener → cleanup
-                            sendResult(html, finalUrl)
-                        }
+                        extractAndSend()
                     }
                 }
 
                 dialog.setOnCancelListener {
                     Log.w(TAG, "CF dialog CANCELLED (back button) url=$url")
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    // Return WebView to the hidden window-attached container.
-                    ensureHiddenContainer().addView(
-                        wv,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        ),
-                    )
                     sendResult(null, url)
                 }
                 dialog.setOnDismissListener {
                     cfDialog = null
                     cfStatusLabel = null
                     cfDoneBtn = null
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    // Return WebView to the hidden window-attached container.
-                    ensureHiddenContainer().addView(
-                        wv,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        ),
-                    )
+                    // sendResult() parks the WebView itself; only do it here
+                    // when the dialog was closed without a result.
+                    if (!resultSent) hideCompactWebView(wv)
                 }
 
                 dialog.setContentView(root)
@@ -607,100 +870,58 @@ class MainActivity : AudioServiceActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
                 dialog.show()
+                dialog.window?.addFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                )
             }
 
             fun checkPage() {
                 if (resultSent) return
-                // Guard against rapid-fire calls - enforce minimum 1.5s between calls
+                // Guard against rapid-fire calls - enforce minimum 1.2s between calls
                 val now = System.currentTimeMillis()
-                if (now - lastCheckPageTime < 1500) {
+                if (now - lastCheckPageTime < 1200) {
                     Log.d(TAG, "checkPage skipped (too frequent, ${now - lastCheckPageTime}ms since last)")
                     return
                 }
                 lastCheckPageTime = now
-                wv.evaluateJavascript("""
-                    (() => {
-                      try {
-                        const txt = document.body?.innerText ?? '';
-                        const lower = txt.toLowerCase();
-                        const title = (document.title || '').trim();
-                        const titleLower = title.toLowerCase();
-                        const currentUrl = window.location.href.toLowerCase();
-                        // Cloudflare challenge / interstitial states — keep waiting.
-                        const hasCF =
-                          lower.includes('just a moment') ||
-                          lower.includes('checking your browser') ||
-                          lower.includes('verify you are human') ||
-                          lower.includes('enable javascript and cookies to continue') ||
-                          lower.includes('verification successful') ||
-                          lower.includes('waiting for') && lower.includes('to respond') ||
-                          titleLower.includes('just a moment') ||
-                          titleLower.includes('checking your browser') ||
-                          titleLower.includes('enable javascript and cookies to continue') ||
-                          currentUrl.includes('__cf_chl') ||
-                          currentUrl.includes('cf_challenge') ||
-                          !!document.querySelector(
-                            '#cf-challenge-running, .cf-browser-verification, ' +
-                            '#challenge-running, iframe[src*="turnstile"], ' +
-                            '.cf-turnstile, #cf-challenge-form, [id*="turnstile"], ' +
-                            '.cf-browser-verification, div[style*="overflow:hidden"], ' +
-                            'div[style*="position:fixed"], div[style*="position: fixed"], ' +
-                            '[id*="cf-chl-widget"], [id*="cf-chl-"]'
-                          );
-                        if (hasCF) return 'cf';
-                        // A real article has a non-empty title that is NOT the
-                        // CF placeholder, AND actual paragraph elements in a
-                        // content container (not just nav/sidebar shell text).
-                        // This avoids extracting the pre-hydration shell of a
-                        // CSR/PWA site before JS injects the chapter body.
-                        // The .novelhi-chapter-obf sent selector also matches
-                        // ROT13-obfuscated chapter text (decoded on the Dart
-                        // side), so those pages auto-extract without the user
-                        // tapping Done.
-                        const titleOk = title.length > 0 &&
-                          !titleLower.includes('just a moment') &&
-                          !titleLower.includes('attention required');
-                        const pCount = document.querySelectorAll(
-                          'article p, main p, [role="main"] p, ' +
-                          '.chapter-content p, .chapter-body p, .entry-content p, ' +
-                          '.post-content p, .article-content p, .content p, #content p, ' +
-                          '.novelhi-chapter-obf sent, .chapter-obf sent, sent'
-                        ).length;
-                        if (titleOk && pCount >= 2) return 'ready';
-                        return 'loading';
-                      } catch(e) { return 'error:' + e; }
-                    })()
-                """.trimIndent()) { value ->
+                wv.evaluateJavascript(pageProbeJs) { value ->
                     val decoded = decodeJsString(value)
                     Log.d(TAG, "checkPage probe -> $decoded (url=${wv.url})")
-                    when (decoded) {
-                        "ready" -> {
-                            // Real content is present (title + paragraphs, no
-                            // CF interstitial). Auto-extract and dismiss the
-                            // dialog automatically — the user never has to tap
-                            // Done. This covers normal articles AND ROT13-
-                            // obfuscated chapters (e.g. novelhi.com) whose
-                            // <sent> text is decoded on the Dart side.
-                            Log.d(TAG, "checkPage ready — auto-extracting HTML (title + paragraphs present, no CF)")
-                            if (cfDialog != null) cfDialog?.dismiss()
-                            wv.evaluateJavascript(
-                                "(document.documentElement.outerHTML)",
-                            ) { raw ->
-                                sendResult(decodeJsString(raw), wv.url ?: url)
-                            }
-                        }
-                        "cf" -> {
-                            // Still on a CF challenge — keep the dialog open and
-                            // keep waiting for the user to solve it.
+                    when {
+                        decoded == null -> Unit
+                        decoded == "cf" -> {
+                            // Verification required. Expand the compact strip to
+                            // fullscreen so the user can interact; the header
+                            // bar (status + Done) is only built from here on.
                             if (cfDialog == null) {
                                 Log.i(TAG, "checkPage detected CF challenge")
                                 showCfDialog()
                             } else {
-                                // Dialog already shown, just update status
                                 cfStatusLabel?.text = "Complete the verification to continue…"
                             }
                         }
-                        else -> Log.d(TAG, "checkPage waiting (loading/error) — url=${wv.url}")
+                        decoded.startsWith("ready:") -> {
+                            // More than 200 words of readable content: this is a
+                            // real article. Extract it and hide the WebView.
+                            // Covers normal articles AND ROT13-obfuscated
+                            // chapters (decoded on the Dart side).
+                            val words = decoded.substringAfter(':').toIntOrNull() ?: 0
+                            Log.d(TAG, "checkPage ready ($words words) — auto-extracting HTML")
+                            pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                            pollRunnable = null
+                            extractAndSend()
+                        }
+                        pageFinished && cfResourcesSeen &&
+                            decoded.startsWith("loading:") &&
+                            ((decoded.substringAfter(':').toIntOrNull() ?: 0) < 50) -> {
+                            // A genuine CF challenge resource was requested and
+                            // the page has no readable article text — surface it.
+                            if (cfDialog == null) {
+                                Log.i(TAG, "checkPage CF resource + short page — expanding to fullscreen")
+                                showCfDialog()
+                            }
+                        }
+                        else -> Log.d(TAG, "checkPage waiting ($decoded) — url=${wv.url}")
                     }
                 }
             }
@@ -712,24 +933,27 @@ class MainActivity : AudioServiceActivity() {
                     favicon: android.graphics.Bitmap?,
                 ) {
                     pageLoads++
+                    pageFinished = false
                     Log.d(TAG, "onPageStarted (#$pageLoads) url=$pageUrl")
                 }
 
                 override fun onPageFinished(view: WebView?, pageUrl: String?) {
                     Log.d(TAG, "onPageFinished (#$pageLoads) url=$pageUrl title=${view?.title}")
+                    pageFinished = true
                     // Cancel any existing poller to prevent multiple pollers running simultaneously
                     pollRunnable?.let { mainHandler.removeCallbacks(it) }
+                    pollRunnable = null
                     // Check if this is a CF challenge page based on URL or title
                     val isCfUrl = pageUrl?.contains("__cf_chl", ignoreCase = true) == true ||
                         pageUrl?.contains("cf_challenge", ignoreCase = true) == true
-                    val isCfTitle = view?.title?.let { 
+                    val isCfTitle = view?.title?.let {
                         it.contains("Just a moment", ignoreCase = true) ||
                         it.contains("Checking your browser", ignoreCase = true) ||
                         it.contains("Enable JavaScript", ignoreCase = true)
                     } ?: false
                     if (isCfUrl || isCfTitle) {
                         Log.i(TAG, "CF challenge detected in onPageFinished: url=$pageUrl title=${view?.title}")
-                        if (cfDialog == null) showCfDialog()
+                        showCfDialog()
                     } else {
                         // Also run a quick JS check for Turnstile/CF elements that might not reflect in title/URL
                         view?.evaluateJavascript("""
@@ -744,32 +968,24 @@ class MainActivity : AudioServiceActivity() {
                         """.trimIndent()) { value ->
                             if (decodeJsString(value) == "true") {
                                 Log.i(TAG, "CF challenge detected via JS element check in onPageFinished")
-                                if (cfDialog == null) showCfDialog()
+                                showCfDialog()
                             }
                         }
                     }
-                    // Start a repeating poller. It runs whether or not a CF
-                    // challenge was detected: if real content becomes readable
-                    // (incl. ROT13 <sent> chapters) it auto-extracts and
-                    // dismisses the dialog; if a genuine challenge is still
-                    // pending it keeps waiting for the user to solve it.
-                    if (pollRunnable != null) {
-                        Log.d(TAG, "Poller already running, skipping start")
-                    } else {
-                        pollRunnable = object : Runnable {
-                            override fun run() {
-                                if (resultSent) return
-                                checkPage()
-                                // checkPage either sends the result (and dismisses
-                                // the dialog), shows/keeps the CF dialog, or logs
-                                // "waiting". Keep polling while still loading.
-                                if (!resultSent) {
-                                    mainHandler.postDelayed(this, 2_000)
-                                }
+                    // Start a repeating poller. The compact strip stays visible
+                    // while it runs; once the page has more than 200 words it
+                    // is extracted and the WebView is hidden. A genuine
+                    // challenge expands the WebView to fullscreen instead.
+                    pollRunnable = object : Runnable {
+                        override fun run() {
+                            if (resultSent) return
+                            checkPage()
+                            if (!resultSent) {
+                                mainHandler.postDelayed(this, 2_000)
                             }
                         }
-                        mainHandler.postDelayed(pollRunnable!!, 2_500)
                     }
+                    mainHandler.postDelayed(pollRunnable!!, 1_500)
                 }
 
                 override fun onReceivedError(
@@ -835,11 +1051,9 @@ class MainActivity : AudioServiceActivity() {
                         if (!cfResourcesSeen) {
                             cfResourcesSeen = true
                             Log.i(TAG, "CF challenge resource detected: $u")
-                            // Force the interactive dialog so the user can solve
-                            // it. The repeating poller keeps running and will
-                            // auto-extract + dismiss the dialog once the real
-                            // content is present (no interstitial).
-                            mainHandler.post { if (cfDialog == null) showCfDialog() }
+                            // Do NOT pop the fullscreen dialog here — the page may
+                            // still be loading. checkPage() decides whether the
+                            // page needs user interaction once it has finished.
                         }
                     }
                     return null
@@ -850,19 +1064,37 @@ class MainActivity : AudioServiceActivity() {
                     request: WebResourceRequest?,
                 ): Boolean {
                     val reqUrl = request?.url?.toString() ?: ""
-                    // Block navigation during CF challenge - user must solve it first
-                    if (cfDialog != null) {
-                        Log.d(TAG, "shouldOverrideUrlLoading BLOCKED during CF challenge: $reqUrl")
-                        return true  // Block the navigation
-                    }
+                    // Never block navigation: Cloudflare solves by navigating
+                    // (redirects / challenge endpoints). Blocking those would
+                    // leave the WebView stuck on the same chapter forever.
                     Log.d(TAG, "shouldOverrideUrlLoading url=$reqUrl")
                     return false
                 }
             }
 
+            // Give up after 60 s when the page never becomes readable, unless
+            // the user is actively solving a verification (fullscreen).
+            fun scheduleTimeout() {
+                timeoutRunnable = object : Runnable {
+                    override fun run() {
+                        if (resultSent) return
+                        if (fullscreen) {
+                            // User is interacting — keep waiting.
+                            scheduleTimeout()
+                            return
+                        }
+                        Log.w(TAG, "fetchWithWebView TIMEOUT (no content) url=$url")
+                        sendResult(null, wv.url ?: url)
+                    }
+                }
+                mainHandler.postDelayed(timeoutRunnable!!, 60_000)
+            }
+            scheduleTimeout()
+
             val headers = mutableMapOf<String, String>()
             if (!refererUrl.isNullOrBlank()) headers["Referer"] = refererUrl.trim()
             Log.d(TAG, "fetchWithWebView loadUrl url=$url headers=${headers.keys}")
+            wv.stopLoading()
             wv.loadUrl(url, headers)
         }
     }

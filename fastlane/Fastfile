@@ -1,12 +1,12 @@
 default_platform(:android)
 
 platform :android do
-  desc "Upload AAB to Google Play (internal track)"
+  desc "Upload AAB to Google Play (internal track, published immediately)"
   lane :deploy_internal do
     supply(
       track: "internal",
       aab: "./build/app/outputs/bundle/release/app-release.aab",
-      release_status: "draft",
+      release_status: "completed",
     )
   end
 

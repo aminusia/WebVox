@@ -16,6 +16,9 @@ abstract class ArticleRepository {
   /// Returns every article stored locally, newest first.
   Future<List<Article>> getAllCached();
 
+  /// Returns the distinct website domains known to the library.
+  Future<List<String>> getWebsiteDomains();
+
   /// Mark an article as user-read so it appears in the recents list.
   Future<void> markArticleRead(String id);
 

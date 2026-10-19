@@ -83,7 +83,7 @@ class PlatformService {
       final finalUrl = raw['finalUrl'] as String? ?? url;
       if (html == null || html.isEmpty) return null;
       // Backstop: never return a Cloudflare interstitial to the reader.
-      if (_looksLikeCloudflareInterstitial(html)) {
+      if (looksLikeCloudflareInterstitial(html)) {
         debugPrint(
           '[PlatformService] Rejecting CF interstitial HTML for $finalUrl',
         );
@@ -95,19 +95,109 @@ class PlatformService {
     }
   }
 
+  // ─── Backup & restore ──────────────────────────────────────────────────
+
+  /// Opens the system folder picker so the user can choose a persistent
+  /// backup folder. Returns the selected folder's display name, or null when
+  /// the picker was cancelled / unavailable.
+  static Future<String?> pickBackupFolder() async {
+    if (!_isAndroid) return null;
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'pickBackupFolder',
+      );
+      if (raw == null) return null;
+      return raw['folderName'] as String?;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Returns the current backup configuration and last-backup timestamp.
+  static Future<({bool hasFolder, String folderName, int lastBackupMillis})>
+  getBackupInfo() async {
+    if (!_isAndroid) {
+      return (hasFolder: false, folderName: '', lastBackupMillis: 0);
+    }
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'getBackupInfo',
+      );
+      return (
+        hasFolder: raw?['hasFolder'] as bool? ?? false,
+        folderName: raw?['folderName'] as String? ?? '',
+        lastBackupMillis: (raw?['lastBackupMillis'] as num?)?.toInt() ?? 0,
+      );
+    } on PlatformException {
+      return (hasFolder: false, folderName: '', lastBackupMillis: 0);
+    }
+  }
+
+  /// Creates a backup immediately. Returns the backup file name on success.
+  static Future<String?> backupNow() async {
+    if (!_isAndroid) return null;
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>('backupNow');
+      if (raw == null || raw['error'] != null) return null;
+      return raw['name'] as String?;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Lists backup archives found in the selected folder, newest first.
+  static Future<List<({String name, int time, int size})>> listBackups() async {
+    if (!_isAndroid) return const [];
+    try {
+      final raw = await _channel.invokeListMethod<Object?>('listBackups');
+      return (raw ?? const [])
+          .whereType<Map<Object?, Object?>>()
+          .map(
+            (m) => (
+              name: m['name'] as String? ?? '',
+              time: (m['time'] as num?)?.toInt() ?? 0,
+              size: (m['size'] as num?)?.toInt() ?? 0,
+            ),
+          )
+          .where((b) => b.name.isNotEmpty)
+          .toList();
+    } on PlatformException {
+      return const [];
+    }
+  }
+
+  /// Restores the named backup. On success the native layer restarts the app
+  /// so the restored database and preferences are loaded.
+  static Future<bool> restoreBackup(String name) async {
+    if (!_isAndroid) return false;
+    try {
+      final raw = await _channel.invokeMapMethod<Object?, Object?>(
+        'restoreBackup',
+        {'name': name},
+      );
+      return raw != null && raw['error'] == null;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Returns true if the HTML looks like a Cloudflare challenge/interstitial
   /// page (e.g. "Verification successful. Waiting for … to respond") that
   /// must never be rendered as the article. This is a last-resort backstop
   /// in case the native layer still passes one through.
-  static bool _looksLikeCloudflareInterstitial(String html) {
+  ///
+  /// Only unambiguous challenge markers are checked. Generic prose ("just a
+  /// moment", "waiting for … to respond") and the word "cloudflare" appear on
+  /// normal pages (novel prose + the Cloudflare analytics beacon), so matching
+  /// those wrongly discarded valid chapters and made the cache retry the same
+  /// chapter forever.
+  static bool looksLikeCloudflareInterstitial(String html) {
     final lower = html.toLowerCase();
-    return lower.contains('verification successful') &&
-            lower.contains('waiting for') ||
-        lower.contains('cf-chl') ||
-        lower.contains('cf-browser-verification') ||
-        lower.contains('challenges.cloudflare.com') ||
-        (lower.contains('just a moment') && lower.contains('cloudflare')) ||
-        (lower.contains('checking your browser') &&
-            lower.contains('cloudflare'));
+    return lower.contains('cf-browser-verification') ||
+        lower.contains('cf-challenge-running') ||
+        lower.contains('cf-challenge-form') ||
+        lower.contains('cf-chl-widget') ||
+        lower.contains('__cf_chl') ||
+        lower.contains('challenges.cloudflare.com/turnstile');
   }
 }

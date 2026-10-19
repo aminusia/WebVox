@@ -100,7 +100,9 @@ class LocalArticleSource {
         whereArgs: [article.url],
       );
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] insertOrUpdate failed for ${article.url}: $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] insertOrUpdate failed for ${article.url}: $e\n$st',
+      );
       rethrow;
     }
   }
@@ -234,7 +236,9 @@ class LocalArticleSource {
         await db.delete('bookmarks', where: 'article_id = ?', whereArgs: [id]);
       }
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] updateBookmark failed (id=$id, isBookmarked=$isBookmarked): $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] updateBookmark failed (id=$id, isBookmarked=$isBookmarked): $e\n$st',
+      );
       rethrow;
     }
   }
@@ -298,7 +302,9 @@ class LocalArticleSource {
       final isCompleted = (rows.first['is_completed'] as int? ?? 0) == 1;
       return lastId == id && !isCompleted;
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] isLastUncompletedRead failed (id=$id): $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] isLastUncompletedRead failed (id=$id): $e\n$st',
+      );
       rethrow;
     }
   }
@@ -308,7 +314,9 @@ class LocalArticleSource {
       final db = await _db;
       await db.delete('read_history', where: 'article_id = ?', whereArgs: [id]);
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] removeFromHistory failed (id=$id): $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] removeFromHistory failed (id=$id): $e\n$st',
+      );
       rethrow;
     }
   }
@@ -317,7 +325,11 @@ class LocalArticleSource {
     try {
       final db = await _db;
       await db.delete('articles', where: 'id = ?', whereArgs: [id]);
-      await db.delete('reading_states', where: 'article_id = ?', whereArgs: [id]);
+      await db.delete(
+        'reading_states',
+        where: 'article_id = ?',
+        whereArgs: [id],
+      );
       await db.delete('bookmarks', where: 'article_id = ?', whereArgs: [id]);
       await db.delete('read_history', where: 'article_id = ?', whereArgs: [id]);
     } catch (e, st) {
@@ -359,7 +371,9 @@ class LocalArticleSource {
         'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
       );
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] pruneOldest failed (keepCount=$keepCount): $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] pruneOldest failed (keepCount=$keepCount): $e\n$st',
+      );
       rethrow;
     }
     // NOTE: read_history rows are intentionally preserved. They are decoupled
@@ -444,8 +458,7 @@ class LocalArticleSource {
       final groups = <TitleGroup>[];
       for (final sr in seriesRows) {
         final seriesId = sr['series_id'] as String?;
-        final articleRows = await db.rawQuery(
-          '''
+        final articleRows = await db.rawQuery('''
                 SELECT $_colsDecoupled,
                        COALESCE(MAX(a.created_at), MAX(src.read_at)) AS created_at,
                        MAX(CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END) AS is_bookmarked
@@ -455,9 +468,7 @@ class LocalArticleSource {
                 ${seriesId == null ? 'WHERE src.series_id IS NULL' : 'WHERE src.series_id = ?'}
                 GROUP BY src.url
                 ORDER BY MAX(src.read_at) DESC, COALESCE(MAX(a.created_at), MAX(src.read_at)) DESC
-              ''',
-          seriesId == null ? const [] : [seriesId],
-        );
+              ''', seriesId == null ? const [] : [seriesId]);
         groups.add(
           TitleGroup(
             titleId: seriesId ?? '',
@@ -494,8 +505,7 @@ class LocalArticleSource {
       final groups = <TitleGroup>[];
       for (final sr in seriesRows) {
         final seriesId = sr['series_id'] as String?;
-        final articleRows = await db.rawQuery(
-          '''
+        final articleRows = await db.rawQuery('''
                 SELECT $_colsDecoupled,
                        COALESCE(MAX(a.created_at), MAX(src.bookmarked_at)) AS created_at,
                        1 AS is_bookmarked
@@ -504,9 +514,7 @@ class LocalArticleSource {
                 ${seriesId == null ? 'WHERE src.series_id IS NULL' : 'WHERE src.series_id = ?'}
                 GROUP BY src.url
                 ORDER BY MAX(src.bookmarked_at) DESC
-              ''',
-          seriesId == null ? const [] : [seriesId],
-        );
+              ''', seriesId == null ? const [] : [seriesId]);
         groups.add(
           TitleGroup(
             titleId: seriesId ?? '',
@@ -535,7 +543,9 @@ class LocalArticleSource {
         whereArgs: [seriesId],
       );
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] updateSeriesName failed (seriesId=$seriesId): $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] updateSeriesName failed (seriesId=$seriesId): $e\n$st',
+      );
       rethrow;
     }
   }
@@ -568,8 +578,29 @@ class LocalArticleSource {
         'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
       );
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] removeHistoryForSeries failed (seriesId=$seriesId): $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] removeHistoryForSeries failed (seriesId=$seriesId): $e\n$st',
+      );
       rethrow;
+    }
+  }
+
+  /// Returns the distinct website domains stored in the library, sorted.
+  Future<List<String>> getWebsiteDomains() async {
+    try {
+      final db = await _db;
+      final rows = await db.query(
+        'websites',
+        columns: ['domain'],
+        orderBy: 'domain ASC',
+      );
+      return rows
+          .map((row) => row['domain'] as String? ?? '')
+          .where((domain) => domain.isNotEmpty)
+          .toList();
+    } catch (e, st) {
+      debugPrint('[LocalArticleSource] getWebsiteDomains failed: $e\n$st');
+      return const [];
     }
   }
 
@@ -580,7 +611,11 @@ class LocalArticleSource {
       final db = await _db;
 
       // Remove the bookmark entries themselves.
-      await db.delete('bookmarks', where: 'series_id = ?', whereArgs: [seriesId]);
+      await db.delete(
+        'bookmarks',
+        where: 'series_id = ?',
+        whereArgs: [seriesId],
+      );
 
       // Delete cached articles for this series if they're not in read history.
       await db.rawDelete(
@@ -597,7 +632,9 @@ class LocalArticleSource {
         'DELETE FROM reading_states WHERE article_id NOT IN (SELECT id FROM articles)',
       );
     } catch (e, st) {
-      debugPrint('[LocalArticleSource] removeBookmarksForSeries failed (seriesId=$seriesId): $e\n$st');
+      debugPrint(
+        '[LocalArticleSource] removeBookmarksForSeries failed (seriesId=$seriesId): $e\n$st',
+      );
       rethrow;
     }
   }

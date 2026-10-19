@@ -87,7 +87,10 @@ class ArticleRepositoryImpl implements ArticleRepository {
       prevUrl: parsed.prevUrl,
       nextUrl: parsed.nextUrl,
       homeUrl: parsed.homeUrl,
-      seriesId: parsed.seriesName != null ? null : null, // seriesId will be resolved in insertOrUpdate via homeUrl
+      seriesId:
+          parsed.seriesName != null
+              ? null
+              : null, // seriesId will be resolved in insertOrUpdate via homeUrl
       // Preserve the originally-requested URL so redirects (shared short /
       // tracking links) are recorded and displayed as the link the user opened.
       openedUrl: finalUrl == url ? null : url,
@@ -97,6 +100,9 @@ class ArticleRepositoryImpl implements ArticleRepository {
     await pruneOldArticles();
     return article;
   }
+
+  @override
+  Future<List<String>> getWebsiteDomains() => _local.getWebsiteDomains();
 
   @override
   Future<List<Article>> getRecentArticles() => _local.getRecent();

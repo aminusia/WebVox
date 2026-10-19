@@ -7,6 +7,8 @@ import 'package:webvox/core/utils/language_detector.dart';
 import 'package:webvox/domain/entities/settings.dart';
 import 'package:webvox/presentation/providers/providers.dart';
 import 'package:webvox/presentation/screens/cache_log_screen.dart';
+import 'package:webvox/presentation/widgets/backup_restore_tile.dart';
+import 'package:webvox/presentation/widgets/website_fetch_mode_tile.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -340,6 +342,16 @@ class _SettingsForm extends ConsumerWidget {
           const Divider(height: 1, indent: 16, endIndent: 16),
           _ClearCacheButton(),
         ]),
+        const SizedBox(height: 20),
+
+        // ── Website Fetch Mode ───────────────────────────────────────────
+        sectionHeader('Website Fetch Mode'),
+        sectionCard([const WebsiteFetchModeTile()]),
+        const SizedBox(height: 20),
+
+        // ── Backup & Restore ─────────────────────────────────────────────
+        sectionHeader('Backup & Restore'),
+        sectionCard([const BackupRestoreTile()]),
         const SizedBox(height: 20),
 
         // ── About ────────────────────────────────────────────────────────

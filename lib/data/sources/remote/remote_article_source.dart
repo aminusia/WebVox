@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:webvox/core/constants/app_constants.dart';
 import 'package:webvox/core/services/platform_service.dart';
 import 'package:webvox/core/utils/html_parser.dart';
+import 'package:webvox/data/sources/remote/direct_article_fetcher.dart';
+import 'package:webvox/data/sources/remote/site_fetch_preference.dart';
 
 class RemoteArticleSource {
   static const _novelArrowHeaders = {
@@ -33,13 +35,46 @@ class RemoteArticleSource {
   };
 
   final HtmlParser _parser;
+  final DirectArticleFetcher _directFetcher;
 
-  RemoteArticleSource({HtmlParser? parser}) : _parser = parser ?? HtmlParser();
+  RemoteArticleSource({HtmlParser? parser, DirectArticleFetcher? directFetcher})
+    : _parser = parser ?? HtmlParser(),
+      _directFetcher = directFetcher ?? DirectArticleFetcher();
 
   Future<({ParsedArticle article, String finalUrl})> fetch(
     String url, {
     String? refererUrl,
   }) async {
+    final host = Uri.tryParse(url)?.host ?? '';
+    final mode = await SiteFetchPreference.modeFor(host);
+
+    // Fast path: fetch and parse the HTML directly. Sites remember whether
+    // this works; if it does they skip the (much slower) WebView entirely.
+    if (mode != SiteFetchMode.webView) {
+      final direct = await _directFetcher.fetch(url, refererUrl: refererUrl);
+      if (direct.ok) {
+        if (mode != SiteFetchMode.direct) {
+          await SiteFetchPreference.remember(host, SiteFetchMode.direct);
+        }
+        return (article: direct.article!, finalUrl: direct.finalUrl!);
+      }
+      if (direct.responded) {
+        // The site answered, but the HTML had no usable article content
+        // (CSR shell, anti-bot challenge, paywall…). Remember that this host
+        // needs the WebView from now on.
+        debugPrint('[fetch] Direct HTML unusable for $host — using WebView');
+        await SiteFetchPreference.remember(host, SiteFetchMode.webView);
+      } else {
+        // Transient network failure — keep the remembered mode and let the
+        // WebView handle this request.
+        debugPrint('[fetch] Direct fetch failed for $host — using WebView');
+      }
+    } else {
+      debugPrint(
+        '[fetch] $host is marked WebView-only — skipping direct fetch',
+      );
+    }
+
     final fetched = await PlatformService.fetchWithWebView(
       url,
       refererUrl: refererUrl,

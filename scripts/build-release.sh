@@ -87,5 +87,5 @@ printf 'Building release APK...\n'
 flutter build apk --release
 
 if [ "$PUBLISH" = true ]; then
-  fastlane android deploy_internal publish
+  fastlane android deploy_internal
 fi

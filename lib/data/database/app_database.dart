@@ -21,6 +21,12 @@ class AppDatabase {
     return _db!;
   }
 
+  /// Closes the open database. Used before restoring a backup.
+  Future<void> close() async {
+    await _db?.close();
+    _db = null;
+  }
+
   Future<Database> _openDatabase() async {
     final basePath = await getDatabasesPath();
     final path = join(basePath, AppConstants.dbName);
@@ -259,9 +265,7 @@ class AppDatabase {
     if (oldVersion < 12) {
       // Store the originally-requested URL (openedUrl) so redirected/shared
       // links are recorded and displayed as the link the user actually opened.
-      await db.execute(
-        'ALTER TABLE articles ADD COLUMN opened_url TEXT',
-      );
+      await db.execute('ALTER TABLE articles ADD COLUMN opened_url TEXT');
     }
   }
 

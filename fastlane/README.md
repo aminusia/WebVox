@@ -21,7 +21,7 @@ For _fastlane_ installation instructions, see [Installing _fastlane_](https://do
 [bundle exec] fastlane android deploy_internal
 ```
 
-Upload AAB to Google Play (internal track)
+Upload AAB to Google Play (internal track, published immediately)
 
 ### android promote_alpha
 

@@ -123,10 +123,32 @@ class ArticleCacheService {
 
   // ─── Internal ─────────────────────────────────────────────────────────────
 
+  /// Enqueues the first *uncached* chapter after [article].
+  ///
+  /// If the immediate next chapter is already cached, the chain is followed
+  /// through the cached articles so caching resumes at the latest cached
+  /// chapter (e.g. chapters 52–60 are cached → chapter 61 is enqueued directly).
+  /// Cycles and self-referencing next URLs are ignored.
   Future<void> _seedFromArticle(Article article) async {
-    if (article.nextUrl != null && !await _isCachedOrQueued(article.nextUrl!)) {
-      _nextQueue.add(article.nextUrl!);
-      _referersByUrl[article.nextUrl!] = article.url;
+    var url = article.nextUrl;
+    var referer = article.url;
+    final visited = <String>{article.url};
+
+    while (url != null && url.isNotEmpty && !visited.contains(url)) {
+      visited.add(url);
+      if (_isQueued(url)) return;
+
+      final cached = await _repo.getCachedArticle(url);
+      if (cached == null) {
+        _nextQueue.add(url);
+        _referersByUrl[url] = referer;
+        return;
+      }
+
+      final chained = cached.nextUrl;
+      if (chained == null || chained.isEmpty || chained == cached.url) return;
+      referer = cached.url;
+      url = chained;
     }
   }
 
@@ -171,6 +193,7 @@ class ArticleCacheService {
 
     // Loop: drain already-cached URLs immediately (no network, no delay)
     // until we find one that needs a real network fetch.
+    final visited = <String>{};
     while (true) {
       if (_paused) return;
 
@@ -179,17 +202,26 @@ class ArticleCacheService {
       final url = _nextQueue.removeAt(0);
       await _saveQueue();
 
+      // Guard against cycles in the cached chain.
+      if (!visited.add(url)) {
+        _log('Cycle detected at $url — skipping.');
+        continue;
+      }
+
       // If already in cache, extend the chain and immediately continue.
       final alreadyCached = await _repo.getCachedArticle(url);
       if (alreadyCached != null) {
         _log(
           'Already cached (next): "${alreadyCached.title}" — skipping fetch.',
         );
-        if (alreadyCached.nextUrl != null &&
-            !await _isCachedOrQueued(alreadyCached.nextUrl!)) {
-          _nextQueue.add(alreadyCached.nextUrl!);
-          _referersByUrl[alreadyCached.nextUrl!] = alreadyCached.url;
-          _log('Enqueued next: ${alreadyCached.nextUrl}');
+        final nextUrl = alreadyCached.nextUrl;
+        if (nextUrl != null &&
+            nextUrl.isNotEmpty &&
+            nextUrl != alreadyCached.url &&
+            !await _isCachedOrQueued(nextUrl)) {
+          _nextQueue.add(nextUrl);
+          _referersByUrl[nextUrl] = alreadyCached.url;
+          _log('Enqueued next: $nextUrl');
         }
         await _saveQueue();
         continue; // pick the next URL without waiting
@@ -202,12 +234,18 @@ class ArticleCacheService {
         final article = await _repo.fetchArticle(url, refererUrl: refererUrl);
         _referersByUrl.remove(url);
         _log('Cached next OK: "${article.title}"');
-        // Incrementally extend the chain
-        if (article.nextUrl != null &&
-            !await _isCachedOrQueued(article.nextUrl!)) {
-          _nextQueue.add(article.nextUrl!);
-          _referersByUrl[article.nextUrl!] = article.url;
-          _log('Enqueued next: ${article.nextUrl}');
+        // Incrementally extend the chain. Ignore self-referencing next URLs —
+        // they indicate a stale/mis-extracted page and would loop forever on
+        // the same chapter.
+        final nextUrl = article.nextUrl;
+        if (nextUrl != null &&
+            nextUrl.isNotEmpty &&
+            nextUrl != url &&
+            nextUrl != article.url &&
+            !await _isCachedOrQueued(nextUrl)) {
+          _nextQueue.add(nextUrl);
+          _referersByUrl[nextUrl] = article.url;
+          _log('Enqueued next: $nextUrl');
         }
         _fetchesSincePageOpen++;
         await _saveQueue();
