@@ -5,6 +5,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:webvox/core/services/audio_route_service.dart';
 import 'package:webvox/core/services/voice_sync_service.dart';
 import 'package:webvox/data/database/voice_dao.dart';
 import 'package:webvox/domain/repositories/settings_repository.dart';
@@ -608,7 +609,18 @@ class TtsNotifier extends StateNotifier<TtsState> {
   final TtsAudioHandler _handler;
   final SettingsRepository _settingsRepo;
   StreamSubscription<TtsState>? _sub;
+  StreamSubscription<AudioRouteChange>? _audioRouteSub;
   Timer? _wordTapTimer;
+
+  /// Status last observed, used to detect the transition into [TtsStatus.playing].
+  TtsStatus _lastStatus = TtsStatus.idle;
+
+  /// When the current playback session started. Audio-route events arriving
+  /// right after playback starts are caused by the TTS engine itself grabbing
+  /// the route (e.g. activating A2DP / SCO) and must not pause the reading.
+  DateTime _playbackStartedAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  static const _routeChangeGrace = Duration(milliseconds: 1500);
 
   /// Completes when the stored engine + voice have been applied to the handler.
   /// Any call to [play] waits on this so the correct voice is used from the
@@ -617,10 +629,29 @@ class TtsNotifier extends StateNotifier<TtsState> {
 
   TtsNotifier(this._handler, this._settingsRepo)
     : super(_handler.currentTtsState) {
+    _lastStatus = state.status;
     _sub = _handler.ttsStateStream.listen((s) {
-      if (mounted) state = s;
+      if (!mounted) return;
+      if (s.status == TtsStatus.playing && _lastStatus != TtsStatus.playing) {
+        _playbackStartedAt = DateTime.now();
+      }
+      _lastStatus = s.status;
+      state = s;
     });
+    _audioRouteSub = AudioRouteService.changes.listen(_onAudioRouteChanged);
     _applyStoredVoice();
+  }
+
+  /// Pauses the reading when the sound output changes: Bluetooth switched off,
+  /// headset unplugged, or a new output (headset / Bluetooth device) connected.
+  void _onAudioRouteChanged(AudioRouteChange change) {
+    if (!mounted || !state.isPlaying) return;
+    if (DateTime.now().difference(_playbackStartedAt) < _routeChangeGrace) {
+      debugPrint('[WebVox][TTS] Ignoring $change (playback just started)');
+      return;
+    }
+    debugPrint('[WebVox][TTS] Pausing reading — $change');
+    _handler.pause();
   }
 
   Future<void> _applyStoredVoice() async {
@@ -724,6 +755,7 @@ class TtsNotifier extends StateNotifier<TtsState> {
   void dispose() {
     _wordTapTimer?.cancel();
     _sub?.cancel();
+    _audioRouteSub?.cancel();
     super.dispose();
   }
 }

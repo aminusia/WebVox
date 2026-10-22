@@ -24,6 +24,9 @@ class AppConstants {
   static const String prefCachingEnabled = 'caching_enabled';
   static const String prefCacheInBackground = 'cache_in_background';
 
+  // Screen prefs
+  static const String prefKeepScreenOn = 'keep_screen_on';
+
   // Tutorial prefs
   static const String prefReaderTutorialCompleted =
       'reader_screen_tutorial_completed';
@@ -42,6 +45,10 @@ class AppConstants {
   static const String googleTtsEngine = 'com.google.android.tts';
   static const bool defaultCachingEnabled = true;
   static const bool defaultCacheInBackground = false;
+
+  /// Screens are allowed to sleep by default. Pages fetched through the
+  /// WebView still hold the screen on while they load / need interaction.
+  static const bool defaultKeepScreenOn = false;
 
   // Highlight style defaults
   static const int defaultParagraphHighlightColor = 0xFF2196F3; // Colors.blue

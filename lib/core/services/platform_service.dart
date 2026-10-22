@@ -7,6 +7,23 @@ class PlatformService {
 
   static bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
 
+  /// Enables or disables `FLAG_KEEP_SCREEN_ON` on the main window.
+  ///
+  /// This carries the user's manual "Keep screen on" setting only: the native
+  /// side additionally holds the flag while a page is being loaded through the
+  /// WebView (Cloudflare verification needs the screen awake). Articles fetched
+  /// through the grep (direct HTTP) path never ask for it.
+  static Future<void> setKeepScreenOn(bool enabled) async {
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('setKeepScreenOn', {
+        'enabled': enabled,
+      });
+    } on PlatformException {
+      // Silently ignore — the flag is a nicety, never a requirement.
+    }
+  }
+
   /// Opens the Android Text-to-Speech system settings screen.
   /// No-op on non-Android platforms.
   static Future<void> openTtsSettings() async {

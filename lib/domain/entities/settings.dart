@@ -12,6 +12,12 @@ class Settings {
   final bool autoRead;
   final ThemePreference themePreference;
 
+  /// Manual "Keep screen on" switch. When true the main window holds
+  /// FLAG_KEEP_SCREEN_ON whenever the app is in the foreground. When false the
+  /// screen may sleep (only WebView page loads keep it awake on their own),
+  /// which is what pages loaded through the grep (direct HTTP) path use.
+  final bool keepScreenOn;
+
   /// Empty string means use the system default voice.
   final String ttsVoice;
 
@@ -53,6 +59,7 @@ class Settings {
     this.autoNext = true,
     this.autoRead = true,
     this.themePreference = ThemePreference.system,
+    this.keepScreenOn = false,
     this.ttsVoice = '',
     this.ttsEngine = '',
     this.paragraphHighlightColor = 0xFF2196F3,
@@ -72,6 +79,7 @@ class Settings {
     bool? autoNext,
     bool? autoRead,
     ThemePreference? themePreference,
+    bool? keepScreenOn,
     String? ttsVoice,
     String? ttsEngine,
     int? paragraphHighlightColor,
@@ -89,6 +97,7 @@ class Settings {
     autoNext: autoNext ?? this.autoNext,
     autoRead: autoRead ?? this.autoRead,
     themePreference: themePreference ?? this.themePreference,
+    keepScreenOn: keepScreenOn ?? this.keepScreenOn,
     ttsVoice: ttsVoice ?? this.ttsVoice,
     ttsEngine: ttsEngine ?? this.ttsEngine,
     paragraphHighlightColor:

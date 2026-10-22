@@ -68,6 +68,28 @@ class _SettingsForm extends ConsumerWidget {
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       children: [
+        // ── Screen ──────────────────────────────────────────────────────
+        sectionHeader('Screen'),
+        sectionCard([
+          SwitchListTile(
+            title: const Text('Keep screen on'),
+            subtitle: const Text(
+              'Always keep the screen awake while using the app. Pages loaded '
+              'with "Grep" never hold the screen on by themselves; WebView '
+              'pages only do while they load.',
+            ),
+            secondary: Icon(
+              settings.keepScreenOn
+                  ? Icons.light_mode_rounded
+                  : Icons.brightness_4_rounded,
+            ),
+            value: settings.keepScreenOn,
+            onChanged:
+                (val) => notifier.update(settings.copyWith(keepScreenOn: val)),
+          ),
+        ]),
+        const SizedBox(height: 20),
+
         // ── Text-to-Speech ──────────────────────────────────────────────
         sectionHeader('Text-to-Speech'),
         sectionCard([

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webvox/core/services/article_cache_service.dart';
+import 'package:webvox/core/services/platform_service.dart';
 import 'package:webvox/data/repositories/article_repository_impl.dart';
 import 'package:webvox/data/repositories/reading_state_repository_impl.dart';
 import 'package:webvox/data/repositories/settings_repository_impl.dart';
@@ -105,12 +106,21 @@ class SettingsNotifier extends StateNotifier<AsyncValue<Settings>> {
 
   Future<void> _load() async {
     state = const AsyncLoading();
-    state = await AsyncValue.guard(() => _repo.getSettings());
+    final loaded = await AsyncValue.guard(() => _repo.getSettings());
+    state = loaded;
+    final settings = loaded.valueOrNull;
+    if (settings != null) _applyDeviceSettings(settings);
   }
 
   Future<void> update(Settings settings) async {
     await _repo.saveSettings(settings);
     state = AsyncData(settings);
+    _applyDeviceSettings(settings);
+  }
+
+  /// Pushes settings that live outside Flutter (window flags) to the platform.
+  void _applyDeviceSettings(Settings settings) {
+    unawaited(PlatformService.setKeepScreenOn(settings.keepScreenOn));
   }
 }
 
@@ -193,17 +203,18 @@ class RecentGroupedNotifier
     await _repo.updateTitleName(titleId, newName);
     // Optimistically update the title name
     state.whenData((groups) {
-      final updatedGroups = groups.map((g) {
-        if (g.titleId == titleId) {
-          return TitleGroup(
-            titleId: g.titleId,
-            titleName: newName,
-            websiteDomain: g.websiteDomain,
-            articles: g.articles,
-          );
-        }
-        return g;
-      }).toList();
+      final updatedGroups =
+          groups.map((g) {
+            if (g.titleId == titleId) {
+              return TitleGroup(
+                titleId: g.titleId,
+                titleName: newName,
+                websiteDomain: g.websiteDomain,
+                articles: g.articles,
+              );
+            }
+            return g;
+          }).toList();
       state = AsyncData(updatedGroups);
     });
   }
@@ -241,17 +252,18 @@ class BookmarksGroupedNotifier
     await _repo.updateTitleName(titleId, newName);
     // Optimistically update the title name
     state.whenData((groups) {
-      final updatedGroups = groups.map((g) {
-        if (g.titleId == titleId) {
-          return TitleGroup(
-            titleId: g.titleId,
-            titleName: newName,
-            websiteDomain: g.websiteDomain,
-            articles: g.articles,
-          );
-        }
-        return g;
-      }).toList();
+      final updatedGroups =
+          groups.map((g) {
+            if (g.titleId == titleId) {
+              return TitleGroup(
+                titleId: g.titleId,
+                titleName: newName,
+                websiteDomain: g.websiteDomain,
+                articles: g.articles,
+              );
+            }
+            return g;
+          }).toList();
       state = AsyncData(updatedGroups);
     });
   }
@@ -260,17 +272,21 @@ class BookmarksGroupedNotifier
     await _repo.toggleBookmark(articleId);
     // Optimistically remove article from bookmarks
     state.whenData((groups) {
-      final updatedGroups = groups.map((g) {
-        final filteredArticles =
-            g.articles.where((a) => a.id != articleId).toList();
-        if (filteredArticles.length == g.articles.length) return g;
-        return TitleGroup(
-          titleId: g.titleId,
-          titleName: g.titleName,
-          websiteDomain: g.websiteDomain,
-          articles: filteredArticles,
-        );
-      }).where((g) => g.articles.isNotEmpty).toList();
+      final updatedGroups =
+          groups
+              .map((g) {
+                final filteredArticles =
+                    g.articles.where((a) => a.id != articleId).toList();
+                if (filteredArticles.length == g.articles.length) return g;
+                return TitleGroup(
+                  titleId: g.titleId,
+                  titleName: g.titleName,
+                  websiteDomain: g.websiteDomain,
+                  articles: filteredArticles,
+                );
+              })
+              .where((g) => g.articles.isNotEmpty)
+              .toList();
       state = AsyncData(updatedGroups);
     });
   }

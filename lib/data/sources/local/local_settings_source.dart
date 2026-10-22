@@ -31,6 +31,9 @@ class LocalSettingsSource {
         (pref) => pref.name == themeModeValue,
         orElse: () => ThemePreference.system,
       ),
+      keepScreenOn:
+          prefs.getBool(AppConstants.prefKeepScreenOn) ??
+          AppConstants.defaultKeepScreenOn,
       ttsVoice: prefs.getString(AppConstants.prefTtsVoice) ?? '',
       ttsEngine:
           prefs.getString(AppConstants.prefTtsEngine) ??
@@ -83,6 +86,7 @@ class LocalSettingsSource {
       AppConstants.prefThemeMode,
       settings.themePreference.name,
     );
+    await prefs.setBool(AppConstants.prefKeepScreenOn, settings.keepScreenOn);
     await prefs.setString(AppConstants.prefTtsVoice, settings.ttsVoice);
     await prefs.setString(AppConstants.prefTtsEngine, settings.ttsEngine);
     await prefs.setInt(

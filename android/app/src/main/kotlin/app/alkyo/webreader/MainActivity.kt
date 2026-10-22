@@ -2,8 +2,15 @@ package app.alkyo.webreader
 
 import android.app.Activity
 import android.app.Dialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -24,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 
@@ -31,7 +39,23 @@ private const val TAG = "WebVoxWV"
 
 class MainActivity : AudioServiceActivity() {
     private val channelName = "app.alkyo.webreader/system"
+    private val audioChannelName = "app.alkyo.webreader/audio"
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // ─── Keep screen on ──────────────────────────────────────────────────────
+    // The screen is held awake in two situations only:
+    //   1. the user enabled the manual "Keep screen on" switch (Settings), or
+    //   2. a page is being loaded/verified through the WebView (the user may
+    //      need to watch or interact with it).
+    // Articles fetched through the grep (direct HTTP) path never request it.
+    private var keepScreenOnRequested = false
+    private var activityResumed = false
+    private var activeWebViewTasks = 0
+
+    // ─── Audio route monitoring ──────────────────────────────────────────────
+    private var audioEventSink: EventChannel.EventSink? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var audioReceiverRegistered = false
 
     private val backupManager by lazy { BackupManager(this) }
     private var pendingBackupFolderResult: MethodChannel.Result? = null
@@ -231,17 +255,137 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Keep the screen on while the app is in the foreground.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        activityResumed = true
+        applyKeepScreenOn()
         backupManager.startAutoSchedule()
     }
 
     override fun onPause() {
+        activityResumed = false
         backupManager.stopAutoSchedule()
         // Persist a backup when leaving the app (throttled).
         backupManager.maybeAutoBackup(force = true)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyKeepScreenOn()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        stopAudioRouteMonitoring()
+        super.onDestroy()
+    }
+
+    /** Syncs FLAG_KEEP_SCREEN_ON with the manual setting + WebView activity. */
+    private fun applyKeepScreenOn() {
+        val keepOn = activityResumed &&
+            (keepScreenOnRequested || activeWebViewTasks > 0)
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    /** Marks a WebView page load as running (the screen stays awake meanwhile). */
+    private fun beginWebViewTask() {
+        activeWebViewTasks++
+        applyKeepScreenOn()
+    }
+
+    private fun endWebViewTask() {
+        if (activeWebViewTasks > 0) activeWebViewTasks--
+        applyKeepScreenOn()
+    }
+
+    // ─── Audio route monitoring ──────────────────────────────────────────────
+    // Reports sound-output changes so the reader can pause TTS when Bluetooth
+    // is switched off, a headset is unplugged, or the output device changes
+    // (headset plugged in, Bluetooth device connected, …).
+
+    private val audioRouteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                Log.d(TAG, "audio route: ACTION_AUDIO_BECOMING_NOISY")
+                emitAudioRouteChange("becameNoisy", null)
+            }
+        }
+    }
+
+    private fun startAudioRouteMonitoring() {
+        if (audioDeviceCallback != null || audioReceiverRegistered) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val manager =
+                    getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val callback = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(
+                        addedDevices: Array<out AudioDeviceInfo>,
+                    ) {
+                        val outputs = addedDevices.filter { it.isSink }
+                        if (outputs.isEmpty()) return
+                        Log.d(TAG, "audio route: output added — ${describe(outputs)}")
+                        emitAudioRouteChange("outputAdded", describe(outputs))
+                    }
+
+                    override fun onAudioDevicesRemoved(
+                        removedDevices: Array<out AudioDeviceInfo>,
+                    ) {
+                        val outputs = removedDevices.filter { it.isSink }
+                        if (outputs.isEmpty()) return
+                        Log.d(TAG, "audio route: output removed — ${describe(outputs)}")
+                        emitAudioRouteChange("outputRemoved", describe(outputs))
+                    }
+                }
+                manager.registerAudioDeviceCallback(callback, mainHandler)
+                audioDeviceCallback = callback
+            }
+
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(
+                    audioRouteReceiver,
+                    filter,
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(audioRouteReceiver, filter)
+            }
+            audioReceiverRegistered = true
+            Log.d(TAG, "audio route monitoring started")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not start audio route monitoring", e)
+        }
+    }
+
+    private fun stopAudioRouteMonitoring() {
+        audioDeviceCallback?.let { callback ->
+            try {
+                val manager =
+                    getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                manager.unregisterAudioDeviceCallback(callback)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not unregister audio device callback", e)
+            }
+        }
+        audioDeviceCallback = null
+        if (audioReceiverRegistered) {
+            try {
+                unregisterReceiver(audioRouteReceiver)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not unregister audio route receiver", e)
+            }
+            audioReceiverRegistered = false
+        }
+    }
+
+    private fun describe(devices: List<AudioDeviceInfo>): String =
+        devices.joinToString(", ") { "${it.type}:${it.productName}" }
+
+    private fun emitAudioRouteChange(reason: String, details: String?) {
+        mainHandler.post {
+            val sink = audioEventSink ?: return@post
+            sink.success(mapOf("reason" to reason, "details" to details))
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -289,6 +433,12 @@ class MainActivity : AudioServiceActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "setKeepScreenOn" -> {
+                        keepScreenOnRequested =
+                            call.argument<Boolean>("enabled") ?: false
+                        applyKeepScreenOn()
+                        result.success(null)
+                    }
                     "openTtsSettings" -> {
                         try {
                             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -371,6 +521,24 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, audioChannelName)
+            .setStreamHandler(
+                object : EventChannel.StreamHandler {
+                    override fun onListen(
+                        arguments: Any?,
+                        events: EventChannel.EventSink?,
+                    ) {
+                        audioEventSink = events
+                        startAudioRouteMonitoring()
+                    }
+
+                    override fun onCancel(arguments: Any?) {
+                        audioEventSink = null
+                        stopAudioRouteMonitoring()
+                    }
+                },
+            )
     }
 
     private fun renderUrlToHtml(
@@ -490,6 +658,7 @@ class MainActivity : AudioServiceActivity() {
         result: MethodChannel.Result,
     ) {
         Log.d(TAG, "showInteractiveWebView START url=$url referer=${refererUrl ?: "(none)"}")
+        beginWebViewTask()
         mainHandler.post {
             var resultSent = false
             var dialog: Dialog? = null
@@ -524,6 +693,7 @@ class MainActivity : AudioServiceActivity() {
                 destroyWebView()
                 Log.d(TAG, "showInteractiveWebView result htmlLen=${html?.length ?: 0}")
                 result.success(html)
+                endWebViewTask()
             }
 
             fun extractAndClose() {
@@ -715,6 +885,7 @@ class MainActivity : AudioServiceActivity() {
         val refererUrl = request.refererUrl
         val result = request.result
         Log.d(TAG, "fetchWithWebView START url=$url referer=${refererUrl ?: "(none)"}")
+        beginWebViewTask()
         mainHandler.post {
             val wv = ensureWebView()
             // While loading the WebView only occupies the height of the reader's
@@ -764,6 +935,7 @@ class MainActivity : AudioServiceActivity() {
                     if (html != null) mapOf("html" to html, "finalUrl" to finalUrl)
                     else null,
                 )
+                endWebViewTask()
                 activeFetch = null
                 mainHandler.post { runNextFetch() }
             }

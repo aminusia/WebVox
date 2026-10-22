@@ -5,12 +5,12 @@
     
     
       
-      <testcase classname="fastlane.lanes" name="0: default_platform" time="0.000183">
+      <testcase classname="fastlane.lanes" name="0: default_platform" time="0.000174">
         
       </testcase>
     
       
-      <testcase classname="fastlane.lanes" name="1: supply" time="42.182513">
+      <testcase classname="fastlane.lanes" name="1: supply" time="43.778759">
         
       </testcase>
     
