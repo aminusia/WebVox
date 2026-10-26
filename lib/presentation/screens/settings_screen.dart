@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:webvox/core/constants/app_constants.dart';
+import 'package:webvox/core/theme/reader_fonts.dart';
 import 'package:webvox/core/services/platform_service.dart';
 import 'package:webvox/core/utils/language_detector.dart';
 import 'package:webvox/domain/entities/settings.dart';
@@ -221,7 +222,10 @@ class _SettingsForm extends ConsumerWidget {
               ),
               child: Text(
                 'Preview: The quick brown fox jumps over the lazy dog.',
-                style: TextStyle(fontSize: settings.fontSize, height: 1.7),
+                style: applyReaderFont(
+                  TextStyle(fontSize: settings.fontSize, height: 1.7),
+                  settings.fontFamily,
+                ),
               ),
             ),
           ),

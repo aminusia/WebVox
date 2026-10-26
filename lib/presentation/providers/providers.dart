@@ -13,6 +13,7 @@ import 'package:webvox/domain/repositories/article_repository.dart';
 import 'package:webvox/domain/repositories/reading_state_repository.dart';
 import 'package:webvox/domain/repositories/settings_repository.dart';
 import 'package:webvox/presentation/providers/article_reader_notifier.dart';
+import 'package:webvox/presentation/providers/sleep_timer_notifier.dart';
 import 'package:webvox/presentation/providers/tts_notifier.dart';
 
 // ─── Repositories ────────────────────────────────────────────────────────────
@@ -338,6 +339,16 @@ final voicesProvider = FutureProvider.family<List<Map<String, String>>, String>(
 final enginesProvider = FutureProvider<List<Map<String, String>>>(
   (ref) => ref.read(ttsAudioHandlerProvider).getEngines(),
 );
+
+/// Whether the TTS control bar is expanded into its settings rows.
+final ttsBarExpandedProvider = StateProvider<bool>((ref) => false);
+
+// ─── Sleep timer ──────────────────────────────────────────────────────────────
+
+final sleepTimerProvider =
+    NotifierProvider<SleepTimerNotifier, SleepTimerState>(
+      SleepTimerNotifier.new,
+    );
 
 // ─── Article Reader ───────────────────────────────────────────────────────────
 

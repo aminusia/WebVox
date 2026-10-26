@@ -2,10 +2,12 @@ package app.alkyo.webreader
 
 import android.app.Activity
 import android.app.Dialog
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -285,6 +287,39 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    /**
+     * Turns Bluetooth off if it is currently enabled.
+     *
+     * Returns false when there is nothing to do, the permission is missing, or
+     * the platform refuses the request (Android 13+ blocks app-initiated
+     * toggling for non-system apps).
+     */
+    @Suppress("DEPRECATION")
+    private fun disableBluetoothIfEnabled(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.d(TAG, "disableBluetooth: BLUETOOTH_CONNECT not granted")
+                false
+            } else {
+                val adapter =
+                    getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothAdapter
+                if (adapter == null || !adapter.isEnabled) {
+                    false
+                } else {
+                    val disabled = adapter.disable()
+                    Log.d(TAG, "disableBluetooth: requested, accepted=$disabled")
+                    disabled
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "disableBluetooth failed: ${e.message}")
+            false
+        }
+    }
+
     /** Marks a WebView page load as running (the screen stays awake meanwhile). */
     private fun beginWebViewTask() {
         activeWebViewTasks++
@@ -438,6 +473,9 @@ class MainActivity : AudioServiceActivity() {
                             call.argument<Boolean>("enabled") ?: false
                         applyKeepScreenOn()
                         result.success(null)
+                    }
+                    "disableBluetooth" -> {
+                        result.success(disableBluetoothIfEnabled())
                     }
                     "openTtsSettings" -> {
                         try {

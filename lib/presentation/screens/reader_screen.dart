@@ -12,6 +12,7 @@ import 'package:webvox/presentation/providers/providers.dart';
 import 'package:webvox/presentation/providers/tts_notifier.dart';
 import 'package:webvox/presentation/widgets/article_content_widget.dart';
 import 'package:webvox/presentation/widgets/reader_tutorial_overlay.dart';
+import 'package:webvox/presentation/widgets/sleep_timer_fab.dart';
 import 'package:webvox/presentation/widgets/tts_control_bar.dart';
 
 class ReaderScreen extends ConsumerStatefulWidget {
@@ -161,8 +162,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
           // Wait for the TTS bar to appear.
           await Future.delayed(const Duration(milliseconds: 350));
         }
+        // The voice control lives in the expanded rows of the bar.
+        if (!ref.read(ttsBarExpandedProvider)) {
+          ref.read(ttsBarExpandedProvider.notifier).state = true;
+          await Future.delayed(const Duration(milliseconds: 350));
+        }
       },
-      isTtsBarOpen: () => ref.read(articleReaderProvider).showTts,
+      isTtsBarOpen:
+          () =>
+              ref.read(articleReaderProvider).showTts &&
+              ref.read(ttsBarExpandedProvider),
     );
     _tutorialController!.checkShouldShow();
   }
@@ -190,6 +199,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final notifier = ref.read(articleReaderProvider.notifier);
     if (state == AppLifecycleState.resumed) {
+      ref.read(sleepTimerProvider.notifier).refresh();
       notifier.onAppResumed();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
@@ -562,6 +572,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final settingsAsync = ref.watch(settingsProvider);
     final settingsVal = settingsAsync.valueOrNull;
     final fontSize = settingsVal?.fontSize ?? 18.0;
+    final fontFamily = settingsVal?.fontFamily ?? '';
+    final sleepTimerEnabled = settingsVal?.sleepTimerEnabled ?? false;
     final paragraphHighlightStyle =
         settingsVal != null
             ? HighlightStyle.fromSettings(
@@ -670,75 +682,96 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
         body: Column(
           children: [
             Expanded(
-              child: RefreshIndicator(
-                onRefresh: _refreshPage,
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (n) {
-                    if (n is ScrollUpdateNotification) _onScroll();
-                    return false;
-                  },
-                  child: Scrollbar(
-                    controller: _scroll,
-                    child: SingleChildScrollView(
-                      controller: _scroll,
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const SizedBox(height: 32),
-                          // Navigation buttons (top)
-                          _navigationRow(context, article, isLoading),
-                          const SizedBox(height: 32),
-                          Text(
-                            article.title,
-                            style: Theme.of(
-                              context,
-                            ).textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              height: 1.3,
-                            ),
-                          ),
-                          if (article.author != null ||
-                              article.estimatedReadTime > 0) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              [
-                                if (article.author != null) article.author!,
-                                '${article.estimatedReadTime} min read',
-                              ].join(' · '),
-                              style: Theme.of(
-                                context,
-                              ).textTheme.bodySmall?.copyWith(
-                                color: AppColors.bodyColor.withAlpha(140),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 32),
-                          ArticleContentWidget(
-                            key: _contentKey,
-                            paragraphs: paragraphs,
-                            fontSize: fontSize,
-                            highlightedIndex:
-                                ttsState.isActive
-                                    ? ttsState.currentIndex
-                                    : highlightedIndex,
-                            wordStart:
-                                ttsState.isPlaying ? ttsState.wordStart : -1,
-                            wordEnd: ttsState.isPlaying ? ttsState.wordEnd : -1,
-                            onTap: _onParagraphTapped,
-                            paragraphKeys: _paragraphKeys,
-                            paragraphHighlightStyle: paragraphHighlightStyle,
-                            wordHighlightStyle: wordHighlightStyle,
-                          ),
-                          const SizedBox(height: 32),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: RefreshIndicator(
+                      onRefresh: _refreshPage,
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: (n) {
+                          if (n is ScrollUpdateNotification) _onScroll();
+                          return false;
+                        },
+                        child: Scrollbar(
+                          controller: _scroll,
+                          child: SingleChildScrollView(
+                            controller: _scroll,
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SizedBox(height: 32),
+                                // Navigation buttons (top)
+                                _navigationRow(context, article, isLoading),
+                                const SizedBox(height: 32),
+                                Text(
+                                  article.title,
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                    height: 1.3,
+                                  ),
+                                ),
+                                if (article.author != null ||
+                                    article.estimatedReadTime > 0) ...[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    [
+                                      if (article.author != null)
+                                        article.author!,
+                                      '${article.estimatedReadTime} min read',
+                                    ].join(' · '),
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall?.copyWith(
+                                      color: AppColors.bodyColor.withAlpha(140),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 32),
+                                ArticleContentWidget(
+                                  key: _contentKey,
+                                  paragraphs: paragraphs,
+                                  fontSize: fontSize,
+                                  fontFamily: fontFamily,
+                                  highlightedIndex:
+                                      ttsState.isActive
+                                          ? ttsState.currentIndex
+                                          : highlightedIndex,
+                                  wordStart:
+                                      ttsState.isPlaying
+                                          ? ttsState.wordStart
+                                          : -1,
+                                  wordEnd:
+                                      ttsState.isPlaying
+                                          ? ttsState.wordEnd
+                                          : -1,
+                                  onTap: _onParagraphTapped,
+                                  paragraphKeys: _paragraphKeys,
+                                  paragraphHighlightStyle:
+                                      paragraphHighlightStyle,
+                                  wordHighlightStyle: wordHighlightStyle,
+                                ),
+                                const SizedBox(height: 32),
 
-                          // Navigation buttons (bottom)
-                          _navigationRow(context, article, isLoading),
-                        ],
+                                // Navigation buttons (bottom)
+                                _navigationRow(context, article, isLoading),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
+                  if (sleepTimerEnabled)
+                    Positioned(
+                      top: 6,
+                      left: 0,
+                      right: 0,
+                      child: Center(child: SleepTimerFab()),
+                    ),
+                ],
               ),
             ),
             if (showTts)
@@ -746,6 +779,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 paragraphs: paragraphs,
                 articleLanguage: article.language,
                 articleTitle: article.title,
+                articleUrl: article.url,
                 startIndex: highlightedIndex,
                 startWordOffset: savedWordOffset,
                 onParagraphChanged:

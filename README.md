@@ -53,6 +53,14 @@
 - Reads articles aloud using Android system TTS
 - Word-by-word highlighting during playback
 - Adjustable speed, pitch, voice, and language
+- Expandable control bar for voice, font size, font type, keep-screen-on and
+  fetch method
+
+### Sleep Timer
+
+- Optional floating timer on the reading page with an hour/minute picker
+- Counts down in the background; at zero it pauses reading, turns Bluetooth and
+  keep-screen-on off, and disables itself
 
 ### Background Playback
 

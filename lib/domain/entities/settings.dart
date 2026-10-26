@@ -8,6 +8,10 @@ class Settings {
   final String ttsLanguage;
   final double ttsSpeed;
   final double fontSize;
+
+  /// Reader font family (Google Fonts key). Empty = app default font.
+  final String fontFamily;
+
   final bool autoNext;
   final bool autoRead;
   final ThemePreference themePreference;
@@ -17,6 +21,13 @@ class Settings {
   /// screen may sleep (only WebView page loads keep it awake on their own),
   /// which is what pages loaded through the grep (direct HTTP) path use.
   final bool keepScreenOn;
+
+  /// Whether the sleep-timer floating button is shown on the reading page.
+  final bool sleepTimerEnabled;
+
+  /// Last sleep-timer duration chosen by the user, in minutes (0 = never set).
+  /// Used as the initial value of the sleep-timer picker.
+  final int sleepTimerMinutes;
 
   /// Empty string means use the system default voice.
   final String ttsVoice;
@@ -56,10 +67,13 @@ class Settings {
     required this.ttsLanguage,
     required this.ttsSpeed,
     required this.fontSize,
+    this.fontFamily = '',
     this.autoNext = true,
     this.autoRead = true,
     this.themePreference = ThemePreference.system,
     this.keepScreenOn = false,
+    this.sleepTimerEnabled = false,
+    this.sleepTimerMinutes = 0,
     this.ttsVoice = '',
     this.ttsEngine = '',
     this.paragraphHighlightColor = 0xFF2196F3,
@@ -76,10 +90,13 @@ class Settings {
     String? ttsLanguage,
     double? ttsSpeed,
     double? fontSize,
+    String? fontFamily,
     bool? autoNext,
     bool? autoRead,
     ThemePreference? themePreference,
     bool? keepScreenOn,
+    bool? sleepTimerEnabled,
+    int? sleepTimerMinutes,
     String? ttsVoice,
     String? ttsEngine,
     int? paragraphHighlightColor,
@@ -94,10 +111,13 @@ class Settings {
     ttsLanguage: ttsLanguage ?? this.ttsLanguage,
     ttsSpeed: ttsSpeed ?? this.ttsSpeed,
     fontSize: fontSize ?? this.fontSize,
+    fontFamily: fontFamily ?? this.fontFamily,
     autoNext: autoNext ?? this.autoNext,
     autoRead: autoRead ?? this.autoRead,
     themePreference: themePreference ?? this.themePreference,
     keepScreenOn: keepScreenOn ?? this.keepScreenOn,
+    sleepTimerEnabled: sleepTimerEnabled ?? this.sleepTimerEnabled,
+    sleepTimerMinutes: sleepTimerMinutes ?? this.sleepTimerMinutes,
     ttsVoice: ttsVoice ?? this.ttsVoice,
     ttsEngine: ttsEngine ?? this.ttsEngine,
     paragraphHighlightColor:

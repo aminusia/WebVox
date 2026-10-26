@@ -24,6 +24,20 @@ class PlatformService {
     }
   }
 
+  /// Turns Bluetooth off when the sleep timer fires.
+  ///
+  /// Best effort only: Android 13+ forbids third-party apps from toggling
+  /// Bluetooth, so the native side returns `false` there. Errors are swallowed
+  /// because the sleep timer must finish its other steps regardless.
+  static Future<bool> disableBluetooth() async {
+    if (!_isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('disableBluetooth') ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Opens the Android Text-to-Speech system settings screen.
   /// No-op on non-Android platforms.
   static Future<void> openTtsSettings() async {

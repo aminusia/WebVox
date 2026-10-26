@@ -508,6 +508,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               paragraphs: playingArticle.paragraphs,
               articleLanguage: playingArticle.language,
               articleTitle: playingArticle.title,
+              articleUrl: playingArticle.url,
               onNavigateToReader: () async {
                 final article = playingArticle;
                 await Navigator.of(context).push(

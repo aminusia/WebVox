@@ -21,6 +21,9 @@ class LocalSettingsSource {
       fontSize:
           prefs.getDouble(AppConstants.prefFontSize) ??
           AppConstants.defaultFontSize,
+      fontFamily:
+          prefs.getString(AppConstants.prefFontFamily) ??
+          AppConstants.defaultFontFamily,
       autoNext:
           prefs.getBool(AppConstants.prefAutoNext) ??
           AppConstants.defaultAutoNext,
@@ -34,6 +37,12 @@ class LocalSettingsSource {
       keepScreenOn:
           prefs.getBool(AppConstants.prefKeepScreenOn) ??
           AppConstants.defaultKeepScreenOn,
+      sleepTimerEnabled:
+          prefs.getBool(AppConstants.prefSleepTimerEnabled) ??
+          AppConstants.defaultSleepTimerEnabled,
+      sleepTimerMinutes:
+          prefs.getInt(AppConstants.prefSleepTimerMinutes) ??
+          AppConstants.defaultSleepTimerMinutes,
       ttsVoice: prefs.getString(AppConstants.prefTtsVoice) ?? '',
       ttsEngine:
           prefs.getString(AppConstants.prefTtsEngine) ??
@@ -80,6 +89,7 @@ class LocalSettingsSource {
     await prefs.setString(AppConstants.prefTtsLanguage, settings.ttsLanguage);
     await prefs.setDouble(AppConstants.prefTtsSpeed, settings.ttsSpeed);
     await prefs.setDouble(AppConstants.prefFontSize, settings.fontSize);
+    await prefs.setString(AppConstants.prefFontFamily, settings.fontFamily);
     await prefs.setBool(AppConstants.prefAutoNext, settings.autoNext);
     await prefs.setBool(AppConstants.prefAutoRead, settings.autoRead);
     await prefs.setString(
@@ -87,6 +97,14 @@ class LocalSettingsSource {
       settings.themePreference.name,
     );
     await prefs.setBool(AppConstants.prefKeepScreenOn, settings.keepScreenOn);
+    await prefs.setBool(
+      AppConstants.prefSleepTimerEnabled,
+      settings.sleepTimerEnabled,
+    );
+    await prefs.setInt(
+      AppConstants.prefSleepTimerMinutes,
+      settings.sleepTimerMinutes,
+    );
     await prefs.setString(AppConstants.prefTtsVoice, settings.ttsVoice);
     await prefs.setString(AppConstants.prefTtsEngine, settings.ttsEngine);
     await prefs.setInt(

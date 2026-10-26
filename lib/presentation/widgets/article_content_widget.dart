@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show ClearSelectionEvent, SelectionHandler;
+import 'package:webvox/core/theme/reader_fonts.dart';
 import 'package:webvox/domain/entities/settings.dart';
 
 /// Resolved Flutter-level highlight style, converted from [Settings] fields.
@@ -56,6 +57,9 @@ class ArticleContentWidget extends StatefulWidget {
   final List<String> paragraphs;
   final double fontSize;
 
+  /// Google Fonts family key for the article text. Empty = theme default.
+  final String fontFamily;
+
   /// Index of the paragraph currently being spoken (-1 = none).
   final int highlightedIndex;
 
@@ -82,6 +86,7 @@ class ArticleContentWidget extends StatefulWidget {
     super.key,
     required this.paragraphs,
     required this.fontSize,
+    this.fontFamily = '',
     required this.highlightedIndex,
     this.wordStart = -1,
     this.wordEnd = -1,
@@ -171,10 +176,14 @@ class ArticleContentWidgetState extends State<ArticleContentWidget> {
               final isHighlighted = i == widget.highlightedIndex;
               final displayText = isHeading ? raw.substring(3) : raw;
 
-              final headingStyle = tt.titleMedium?.copyWith(
+              final headingStyle = applyReaderFont(
+                tt.titleMedium,
+                widget.fontFamily,
+              ).copyWith(
                 fontSize: widget.fontSize + 2,
                 fontWeight: FontWeight.bold,
-                color: isHighlighted ? widget.paragraphHighlightStyle.color : null,
+                color:
+                    isHighlighted ? widget.paragraphHighlightStyle.color : null,
                 backgroundColor:
                     isHighlighted
                         ? widget.paragraphHighlightStyle.backgroundColor
@@ -186,10 +195,14 @@ class ArticleContentWidgetState extends State<ArticleContentWidget> {
                 decorationColor:
                     isHighlighted ? widget.paragraphHighlightStyle.color : null,
               );
-              final bodyStyle = tt.bodyLarge?.copyWith(
+              final bodyStyle = applyReaderFont(
+                tt.bodyLarge,
+                widget.fontFamily,
+              ).copyWith(
                 fontSize: widget.fontSize,
                 height: 1.7,
-                color: isHighlighted ? widget.paragraphHighlightStyle.color : null,
+                color:
+                    isHighlighted ? widget.paragraphHighlightStyle.color : null,
                 backgroundColor:
                     isHighlighted
                         ? widget.paragraphHighlightStyle.backgroundColor
@@ -210,7 +223,10 @@ class ArticleContentWidgetState extends State<ArticleContentWidget> {
                   widget.wordEnd > widget.wordStart &&
                   widget.wordEnd <= displayText.length) {
                 final safeStart = widget.wordStart.clamp(0, displayText.length);
-                final safeEnd = widget.wordEnd.clamp(safeStart, displayText.length);
+                final safeEnd = widget.wordEnd.clamp(
+                  safeStart,
+                  displayText.length,
+                );
                 final wordStyle = widget.wordHighlightStyle;
 
                 // Split the paragraph into sections so the active word can always
@@ -237,10 +253,11 @@ class ArticleContentWidgetState extends State<ArticleContentWidget> {
                           TextSpan(
                             style: bodyStyle,
                             children: [
-                              if (ls > 0) TextSpan(text: sText.substring(0, ls)),
+                              if (ls > 0)
+                                TextSpan(text: sText.substring(0, ls)),
                               TextSpan(
                                 text: sText.substring(ls, le),
-                                style: bodyStyle?.copyWith(
+                                style: bodyStyle.copyWith(
                                   color: wordStyle.color,
                                   backgroundColor: wordStyle.backgroundColor,
                                   decoration: wordStyle.decoration,
@@ -270,7 +287,7 @@ class ArticleContentWidgetState extends State<ArticleContentWidget> {
                         TextSpan(text: displayText.substring(0, safeStart)),
                         TextSpan(
                           text: displayText.substring(safeStart, safeEnd),
-                          style: bodyStyle?.copyWith(
+                          style: bodyStyle.copyWith(
                             color: wordStyle.color,
                             backgroundColor: wordStyle.backgroundColor,
                             decoration: wordStyle.decoration,
@@ -292,11 +309,16 @@ class ArticleContentWidgetState extends State<ArticleContentWidget> {
               Widget containerChild = GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
-                  final handler = SelectionContainer.maybeOf(context) as SelectionHandler?;
-                  debugPrint('onTap: handler=$handler, hasSelection=${handler?.value.hasSelection}');
+                  final handler =
+                      SelectionContainer.maybeOf(context) as SelectionHandler?;
+                  debugPrint(
+                    'onTap: handler=$handler, hasSelection=${handler?.value.hasSelection}',
+                  );
                   if (handler != null && handler.value.hasSelection) {
                     handler.dispatchSelectionEvent(const ClearSelectionEvent());
-                    debugPrint('onTap: cleared selection, not calling parent onTap');
+                    debugPrint(
+                      'onTap: cleared selection, not calling parent onTap',
+                    );
                     return;
                   }
                   if (widget.onTap != null) {
