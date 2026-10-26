@@ -99,7 +99,8 @@ class TtsControlBar extends ConsumerWidget {
       child: TapRegion(
         // Tapping anywhere outside the bar collapses the expanded controls.
         onTapOutside: (_) {
-          if (ref.read(ttsBarExpandedProvider)) setExpanded(false);
+          if (!ref.read(ttsBarExpandedProvider)) return;
+          setExpanded(false);
         },
         child: Container(
           margin: const EdgeInsets.only(left: 12, right: 12, bottom: 8),
@@ -544,14 +545,14 @@ class _ExpandedControls extends ConsumerWidget {
 
 const TextStyle _valueStyle = TextStyle(
   color: AppColors.onBar,
-  fontSize: 13,
-  fontWeight: FontWeight.w500,
+  fontSize: 15,
+  fontWeight: FontWeight.w400,
 );
 
 const TextStyle _labelStyle = TextStyle(
   color: AppColors.onBar,
-  fontSize: 14,
-  fontWeight: FontWeight.w500,
+  fontSize: 16,
+  fontWeight: FontWeight.w400,
 );
 
 class _ControlRow extends StatelessWidget {
@@ -576,15 +577,15 @@ class _ControlRow extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: SizedBox(
-          height: 44,
+          height: 56,
           child: Row(
             children: [
               Icon(
                 icon,
-                size: 20,
+                size: 22,
                 color: AppColors.onBar.withValues(alpha: 0.85),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 16),
               Expanded(
                 child: Text(
                   label,
@@ -912,7 +913,10 @@ class _FontPickerSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     return _SheetFrame(
       title: 'Select Font',
-      child: Flexible(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.55,
+        ),
         child: ListView(
           shrinkWrap: true,
           padding: EdgeInsets.zero,
@@ -1044,11 +1048,12 @@ class _SheetOption extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color:
-          selected
-              ? AppColors.primaryColor.withValues(alpha: 0.3)
-              : Colors.transparent,
-      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color:
+            selected
+                ? AppColors.primaryColor.withValues(alpha: 0.3)
+                : Colors.transparent,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

@@ -62,6 +62,7 @@ class MainActivity : AudioServiceActivity() {
     private val backupManager by lazy { BackupManager(this) }
     private var pendingBackupFolderResult: MethodChannel.Result? = null
     private val reqPickBackupFolder = 7401
+    private val reqBluetoothConnect = 7402
 
     private val mobileUserAgent =
         "Mozilla/5.0 (Linux; Android 10; K) " +
@@ -288,6 +289,29 @@ class MainActivity : AudioServiceActivity() {
     }
 
     /**
+     * Asks for BLUETOOTH_CONNECT (Android 12+) so the sleep timer is allowed to
+     * switch Bluetooth off later. Returns true when the permission is already
+     * granted; the request result arrives through the system callback.
+     */
+    private fun ensureBluetoothPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val granted =
+            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        if (granted) return true
+        return try {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT),
+                reqBluetoothConnect,
+            )
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "BLUETOOTH_CONNECT request failed: ${e.message}")
+            false
+        }
+    }
+
+    /**
      * Turns Bluetooth off if it is currently enabled.
      *
      * Returns false when there is nothing to do, the permission is missing, or
@@ -476,6 +500,9 @@ class MainActivity : AudioServiceActivity() {
                     }
                     "disableBluetooth" -> {
                         result.success(disableBluetoothIfEnabled())
+                    }
+                    "requestBluetoothPermission" -> {
+                        result.success(ensureBluetoothPermission())
                     }
                     "openTtsSettings" -> {
                         try {

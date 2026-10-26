@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:webvox/core/services/platform_service.dart';
 import 'package:webvox/core/theme/app_theme.dart';
 import 'package:webvox/presentation/providers/providers.dart';
 
@@ -36,6 +37,10 @@ class SleepTimerFab extends ConsumerWidget {
       notifier.cancel();
       return;
     }
+
+    // Ask for the Bluetooth permission now so the countdown can switch
+    // Bluetooth off when it ends.
+    await PlatformService.requestBluetoothPermission();
 
     notifier.start(picked);
     if (settings == null) return;

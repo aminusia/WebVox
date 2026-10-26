@@ -24,6 +24,18 @@ class PlatformService {
     }
   }
 
+  /// Asks for the Android 12+ Bluetooth permission the sleep timer needs in
+  /// order to switch Bluetooth off later. Returns true when already granted.
+  static Future<bool> requestBluetoothPermission() async {
+    if (!_isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('requestBluetoothPermission') ??
+          false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Turns Bluetooth off when the sleep timer fires.
   ///
   /// Best effort only: Android 13+ forbids third-party apps from toggling
