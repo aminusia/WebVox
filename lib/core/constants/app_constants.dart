@@ -70,6 +70,8 @@ class AppConstants {
   static const String defaultParagraphHighlightDecoration = 'none';
   static const String defaultWordHighlightDecoration = 'underline';
 
+  /// Maximum number of pre-fetched pages kept beyond the pages referenced by
+  /// Recent/Bookmarks. Referenced content is never pruned.
   static const int maxCachedArticles = 50;
 
   static const Duration fetchTimeout = Duration(seconds: 20);

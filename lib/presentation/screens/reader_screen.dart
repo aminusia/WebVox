@@ -147,6 +147,17 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     });
   }
 
+  /// Leave the reader and return to the home screen, regardless of how many
+  /// routes are stacked above it. The reader is a leaf screen, so going back
+  /// to an intermediate list would be surprising.
+  void _goHome() {
+    if (!mounted) return;
+    final notifier = ref.read(articleReaderProvider.notifier);
+    notifier.cancelAutoNext();
+    notifier.saveState(scrollFraction: _scrollFraction);
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
   // ── Tutorial helpers ────────────────────────────────────────────────────────
 
   void _startTutorialIfFirstTime() {
@@ -618,18 +629,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
     final savedWordOffset = readerState.savedWordOffset;
 
     return PopScope(
+      // The reader always exits to the home screen, never to an intermediate
+      // route, so system back is handled here instead of popping one route.
+      canPop: false,
       onPopInvokedWithResult: (didPop, __) {
-        if (didPop) {
-          ref.read(articleReaderProvider.notifier).cancelAutoNext();
-        }
-        ref
-            .read(articleReaderProvider.notifier)
-            .saveState(scrollFraction: _scrollFraction);
+        if (didPop) return;
+        _goHome();
       },
       child: Scaffold(
         appBar: AppBar(
           titleSpacing: 0,
-          leading: BackButton(color: AppColors.onBar.withAlpha(220)),
+          leading: BackButton(
+            color: AppColors.onBar.withAlpha(220),
+            onPressed: _goHome,
+          ),
           title: GestureDetector(
             onTap: () => _showUrlEditor(article),
             child: Row(
@@ -755,29 +768,43 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                                     ),
                                   ],
                                   const SizedBox(height: 32),
-                                  ArticleContentWidget(
-                                    key: _contentKey,
-                                    paragraphs: paragraphs,
-                                    fontSize: fontSize,
-                                    fontFamily: fontFamily,
-                                    highlightedIndex:
-                                        ttsState.isActive
-                                            ? ttsState.currentIndex
-                                            : highlightedIndex,
-                                    wordStart:
-                                        ttsState.isPlaying
-                                            ? ttsState.wordStart
-                                            : -1,
-                                    wordEnd:
-                                        ttsState.isPlaying
-                                            ? ttsState.wordEnd
-                                            : -1,
-                                    onTap: _onParagraphTapped,
-                                    paragraphKeys: _paragraphKeys,
-                                    paragraphHighlightStyle:
-                                        paragraphHighlightStyle,
-                                    wordHighlightStyle: wordHighlightStyle,
-                                  ),
+                                  if (paragraphs.isEmpty)
+                                    isLoading
+                                        ? const Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            vertical: 48,
+                                          ),
+                                          child: Center(
+                                            child: CircularProgressIndicator(),
+                                          ),
+                                        )
+                                        : _EmptyContentPlaceholder(
+                                          onRetry: _refreshPage,
+                                        )
+                                  else
+                                    ArticleContentWidget(
+                                      key: _contentKey,
+                                      paragraphs: paragraphs,
+                                      fontSize: fontSize,
+                                      fontFamily: fontFamily,
+                                      highlightedIndex:
+                                          ttsState.isActive
+                                              ? ttsState.currentIndex
+                                              : highlightedIndex,
+                                      wordStart:
+                                          ttsState.isPlaying
+                                              ? ttsState.wordStart
+                                              : -1,
+                                      wordEnd:
+                                          ttsState.isPlaying
+                                              ? ttsState.wordEnd
+                                              : -1,
+                                      onTap: _onParagraphTapped,
+                                      paragraphKeys: _paragraphKeys,
+                                      paragraphHighlightStyle:
+                                          paragraphHighlightStyle,
+                                      wordHighlightStyle: wordHighlightStyle,
+                                    ),
                                   const SizedBox(height: 32),
 
                                   // Navigation buttons (bottom)
@@ -894,6 +921,47 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen>
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Empty-content placeholder ─────────────────────────────────────────────────
+
+/// Shown when an article has no stored text (e.g. it was cleared and could not
+/// be re-fetched), so the reader never renders a silently blank page.
+class _EmptyContentPlaceholder extends StatelessWidget {
+  final VoidCallback onRetry;
+
+  const _EmptyContentPlaceholder({required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48),
+      child: Column(
+        children: [
+          Icon(
+            Icons.cloud_off_outlined,
+            size: 40,
+            color: AppColors.bodyColor.withAlpha(140),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'This article has no stored content.\n'
+            'Connect to the internet and try again.',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: AppColors.bodyColor.withAlpha(180),
+            ),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Retry'),
+          ),
         ],
       ),
     );

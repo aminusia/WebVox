@@ -404,8 +404,9 @@ class _ClearCacheButtonState extends ConsumerState<_ClearCacheButton> {
           (ctx) => AlertDialog(
             title: const Text('Clear cache?'),
             content: const Text(
-              'All cached articles (except bookmarks) will be deleted. '
-              'The cache queue will also be cleared.',
+              'Downloaded article content (except bookmarks) will be deleted. '
+              'Recent entries stay in the list and will be downloaded again '
+              'when opened. The cache queue will also be cleared.',
             ),
             actions: [
               TextButton(
@@ -449,7 +450,7 @@ class _ClearCacheButtonState extends ConsumerState<_ClearCacheButton> {
               )
               : const Icon(Icons.delete_sweep_outlined),
       title: const Text('Clear cache'),
-      subtitle: const Text('Delete all cached articles except bookmarks'),
+      subtitle: const Text('Delete downloaded content except bookmarks'),
       onTap: _busy ? null : _clear,
     );
   }

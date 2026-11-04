@@ -125,10 +125,9 @@ class ArticleRepositoryImpl implements ArticleRepository {
 
   @override
   Future<void> pruneOldArticles() async {
-    final count = await _local.count();
-    if (count > AppConstants.maxCachedArticles) {
-      await _local.pruneOldest(AppConstants.maxCachedArticles);
-    }
+    // Only pre-fetched articles are prunable; content referenced by Recent or
+    // Bookmarks must stay so those entries never reopen blank.
+    await _local.pruneUnreferenced(AppConstants.maxCachedArticles);
   }
 
   @override

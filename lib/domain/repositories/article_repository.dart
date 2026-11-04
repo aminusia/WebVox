@@ -8,9 +8,12 @@ abstract class ArticleRepository {
   Future<Article?> getCachedArticle(String url);
   Future<void> toggleBookmark(String articleId);
   Future<void> deleteArticle(String articleId);
+
+  /// Prune pre-fetched articles that are not referenced by Recent or
+  /// Bookmarks. Referenced content is kept permanently.
   Future<void> pruneOldArticles();
 
-  /// Delete all non-bookmarked articles from the local cache.
+  /// Delete all stored article content except bookmarks.
   Future<int> clearCachedArticles();
 
   /// Returns every article stored locally, newest first.

@@ -125,17 +125,52 @@ class ArticleReaderNotifier extends Notifier<ArticleReaderState> {
       showTts: state.showTts, // preserve the user's TTS-bar preference
     );
 
-    await ref.read(articleRepositoryProvider).markArticleRead(article.id);
+    // The stored content may have been cleared (e.g. via "Clear cache").
+    // Try to restore it instead of showing a blank page.
+    var resolved = article;
+    if (resolved.content.trim().isEmpty) {
+      resolved = await _reloadMissingContent(resolved);
+    }
+
+    await ref.read(articleRepositoryProvider).markArticleRead(resolved.id);
     ref.read(recentArticlesProvider.notifier).load();
 
     final cacheService = ref.read(articleCacheServiceProvider);
     cacheService.resetDelaySchedule();
-    _maybeStartCache(article);
+    _maybeStartCache(resolved);
 
     if (resetProgress) {
       _maybeAutoPlay();
     } else {
-      await _restorePosition(article);
+      await _restorePosition(resolved);
+    }
+  }
+
+  /// Re-fetches an article whose stored content is empty. Returns the article
+  /// unchanged when the fetch fails or still yields no content.
+  Future<Article> _reloadMissingContent(Article article) async {
+    state = state.copyWith(isLoading: true);
+    try {
+      final reloaded = await ref
+          .read(articleRepositoryProvider)
+          .fetchArticle(
+            article.openedUrl ?? article.url,
+            refererUrl: article.prevUrl,
+          );
+      if (reloaded.content.trim().isEmpty) {
+        state = state.copyWith(isLoading: false);
+        return article;
+      }
+      state = ArticleReaderState(
+        article: reloaded,
+        isBookmarked: reloaded.isBookmarked,
+        showTts: state.showTts,
+      );
+      return reloaded;
+    } catch (e) {
+      debugPrint('[ArticleReaderNotifier] content reload failed: $e');
+      state = state.copyWith(isLoading: false);
+      return article;
     }
   }
 

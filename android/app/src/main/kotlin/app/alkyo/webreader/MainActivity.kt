@@ -39,6 +39,21 @@ import org.json.JSONArray
 
 private const val TAG = "WebVoxWV"
 
+/**
+ * Minimum number of words a page must expose before it is treated as a
+ * readable article. Pages below this threshold are expanded to fullscreen so
+ * the user can see/interact with what the site is actually rendering, and are
+ * collapsed back to the compact strip once readable content appears.
+ */
+private const val MIN_READABLE_WORDS = 200
+
+/**
+ * Grace period after `onPageFinished` before a page without readable content is
+ * surfaced fullscreen. Gives JS-rendered articles a moment to inject their
+ * content so the WebView does not flicker between compact and fullscreen.
+ */
+private const val SHORT_PAGE_GRACE_MS = 3_000L
+
 class MainActivity : AudioServiceActivity() {
     private val channelName = "app.alkyo.webreader/system"
     private val audioChannelName = "app.alkyo.webreader/audio"
@@ -209,10 +224,10 @@ class MainActivity : AudioServiceActivity() {
             const words = content.trim()
               ? content.trim().split(/\s+/).filter(w => w.length > 0).length
               : 0;
-            // A page with more than 200 words of article text is ready even if
-            // it also carries Cloudflare widgets/scripts (ads frequently embed
-            // them). Content wins over the CF heuristics.
-            if (words > 200) return 'ready:' + words;
+            // A page with enough article text is ready even if it also carries
+            // Cloudflare widgets/scripts (ads frequently embed them). Content
+            // wins over the CF heuristics.
+            if (words > ${MIN_READABLE_WORDS}) return 'ready:' + words;
             const hasCf =
               lower.includes('just a moment') ||
               lower.includes('checking your browser') ||
@@ -857,7 +872,7 @@ class MainActivity : AudioServiceActivity() {
                             statusLabel?.text = "Complete the verification to continue…"
                         }
                         decoded.startsWith("ready:") -> {
-                            // More than 200 words of content: extract and hide.
+                            // Enough readable content: extract and hide.
                             extractAndClose()
                         }
                         else -> {
@@ -954,8 +969,9 @@ class MainActivity : AudioServiceActivity() {
         mainHandler.post {
             val wv = ensureWebView()
             // While loading the WebView only occupies the height of the reader's
-            // read bar. It is expanded to fullscreen only when the page actually
-            // needs user interaction (e.g. a Cloudflare verification).
+            // read bar. It is expanded to fullscreen when the page needs user
+            // interaction (verification) or exposes no readable content, and
+            // collapses back to the strip once content is available.
             showCompactWebView(wv)
 
             var resultSent = false
@@ -964,7 +980,12 @@ class MainActivity : AudioServiceActivity() {
             var cfDoneBtn: Button? = null
             var pageLoads = 0
             var pageFinished = false
+            var pageFinishedAt = 0L
             var fullscreen = false
+            // True while we are deliberately shrinking the fullscreen dialog
+            // back into the compact strip, so dismissal does not park the
+            // WebView in the hidden container.
+            var collapsingToCompact = false
             // Repeating poller used for CSR/PWA sites whose article body is
             // injected by JS after onPageFinished. We keep probing every 2s
             // until the content is ready, a CF challenge appears, or the
@@ -1012,13 +1033,18 @@ class MainActivity : AudioServiceActivity() {
                 }
             }
 
-            fun showCfDialog() {
+            /**
+             * Expands the WebView from the compact strip into a fullscreen
+             * dialog so the user can see and interact with the page (Cloudflare
+             * verification, login wall, JS-only shell, ...).
+             */
+            fun expandForManualInteraction(statusText: String) {
                 if (cfDialog != null || resultSent) return
                 fullscreen = true
                 // Move the WebView out of the compact strip into the dialog.
                 (wv.parent as? ViewGroup)?.removeView(wv)
                 compactContainer?.visibility = ViewGroup.GONE
-                Log.i(TAG, "CF dialog SHOWN — user must solve challenge")
+                Log.i(TAG, "Fullscreen interaction dialog SHOWN — $statusText")
 
                 val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
                 dialog.setCancelable(true)
@@ -1036,7 +1062,7 @@ class MainActivity : AudioServiceActivity() {
                 topBar.setPadding(pad * 2, pad, pad, pad)
 
                 val label = TextView(this).apply {
-                    text = "Complete verification to continue…"
+                    text = statusText
                     setTextColor(Color.WHITE)
                     textSize = 14f
                     layoutParams = LinearLayout.LayoutParams(
@@ -1093,12 +1119,15 @@ class MainActivity : AudioServiceActivity() {
                     sendResult(null, url)
                 }
                 dialog.setOnDismissListener {
+                    val wasCollapsing = collapsingToCompact
+                    collapsingToCompact = false
                     cfDialog = null
                     cfStatusLabel = null
                     cfDoneBtn = null
                     // sendResult() parks the WebView itself; only do it here
-                    // when the dialog was closed without a result.
-                    if (!resultSent) hideCompactWebView(wv)
+                    // when the dialog was closed without a result and we are
+                    // not intentionally collapsing back to the compact strip.
+                    if (!resultSent && !wasCollapsing) hideCompactWebView(wv)
                 }
 
                 dialog.setContentView(root)
@@ -1110,6 +1139,25 @@ class MainActivity : AudioServiceActivity() {
                 dialog.window?.addFlags(
                     WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 )
+            }
+
+            /**
+             * Shrinks the fullscreen dialog back into the compact strip and
+             * re-attaches the WebView to it. Called when the page starts
+             * exposing valid readable content again.
+             */
+            fun collapseToCompact() {
+                val openDialog = cfDialog ?: return
+                if (!openDialog.isShowing) return
+                Log.d(TAG, "Page readable again — collapsing WebView to compact strip")
+                fullscreen = false
+                collapsingToCompact = true
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                openDialog.dismiss()
+                cfDialog = null
+                cfStatusLabel = null
+                cfDoneBtn = null
+                showCompactWebView(wv)
             }
 
             fun checkPage() {
@@ -1132,20 +1180,24 @@ class MainActivity : AudioServiceActivity() {
                             // bar (status + Done) is only built from here on.
                             if (cfDialog == null) {
                                 Log.i(TAG, "checkPage detected CF challenge")
-                                showCfDialog()
+                                expandForManualInteraction(
+                                    "Complete verification to continue…",
+                                )
                             } else {
                                 cfStatusLabel?.text = "Complete the verification to continue…"
                             }
                         }
                         decoded.startsWith("ready:") -> {
-                            // More than 200 words of readable content: this is a
-                            // real article. Extract it and hide the WebView.
-                            // Covers normal articles AND ROT13-obfuscated
-                            // chapters (decoded on the Dart side).
+                            // Enough readable content: this is a real article.
+                            // Collapse back to the minimal strip first, then
+                            // extract the HTML and hide the WebView. Covers
+                            // normal articles AND ROT13-obfuscated chapters
+                            // (decoded on the Dart side).
                             val words = decoded.substringAfter(':').toIntOrNull() ?: 0
                             Log.d(TAG, "checkPage ready ($words words) — auto-extracting HTML")
                             pollRunnable?.let { mainHandler.removeCallbacks(it) }
                             pollRunnable = null
+                            collapseToCompact()
                             extractAndSend()
                         }
                         pageFinished && cfResourcesSeen &&
@@ -1155,7 +1207,26 @@ class MainActivity : AudioServiceActivity() {
                             // the page has no readable article text — surface it.
                             if (cfDialog == null) {
                                 Log.i(TAG, "checkPage CF resource + short page — expanding to fullscreen")
-                                showCfDialog()
+                                expandForManualInteraction(
+                                    "Complete verification to continue…",
+                                )
+                            }
+                        }
+                        pageFinished && decoded.startsWith("loading:") &&
+                            System.currentTimeMillis() - pageFinishedAt >= SHORT_PAGE_GRACE_MS -> {
+                            // The page finished loading but still exposes too
+                            // little readable text (login wall, JS-only shell,
+                            // unknown challenge, ...). Expand to fullscreen so
+                            // the user can see and interact with the page.
+                            val words = decoded.substringAfter(':').toIntOrNull() ?: 0
+                            if (cfDialog == null) {
+                                Log.i(
+                                    TAG,
+                                    "checkPage short page ($words words < $MIN_READABLE_WORDS) — expanding to fullscreen",
+                                )
+                                expandForManualInteraction(
+                                    "No readable article content yet — interact with the page, then tap Done.",
+                                )
                             }
                         }
                         else -> Log.d(TAG, "checkPage waiting ($decoded) — url=${wv.url}")
@@ -1177,6 +1248,7 @@ class MainActivity : AudioServiceActivity() {
                 override fun onPageFinished(view: WebView?, pageUrl: String?) {
                     Log.d(TAG, "onPageFinished (#$pageLoads) url=$pageUrl title=${view?.title}")
                     pageFinished = true
+                    pageFinishedAt = System.currentTimeMillis()
                     // Cancel any existing poller to prevent multiple pollers running simultaneously
                     pollRunnable?.let { mainHandler.removeCallbacks(it) }
                     pollRunnable = null
@@ -1190,7 +1262,9 @@ class MainActivity : AudioServiceActivity() {
                     } ?: false
                     if (isCfUrl || isCfTitle) {
                         Log.i(TAG, "CF challenge detected in onPageFinished: url=$pageUrl title=${view?.title}")
-                        showCfDialog()
+                        expandForManualInteraction(
+                            "Complete verification to continue…",
+                        )
                     } else {
                         // Also run a quick JS check for Turnstile/CF elements that might not reflect in title/URL
                         view?.evaluateJavascript("""
@@ -1205,14 +1279,18 @@ class MainActivity : AudioServiceActivity() {
                         """.trimIndent()) { value ->
                             if (decodeJsString(value) == "true") {
                                 Log.i(TAG, "CF challenge detected via JS element check in onPageFinished")
-                                showCfDialog()
+                                expandForManualInteraction(
+                                    "Complete verification to continue…",
+                                )
                             }
                         }
                     }
-                    // Start a repeating poller. The compact strip stays visible
-                    // while it runs; once the page has more than 200 words it
-                    // is extracted and the WebView is hidden. A genuine
-                    // challenge expands the WebView to fullscreen instead.
+                    // Start a repeating poller. While the page is loading (or
+                    // not readable yet) it stays in the compact strip; once it
+                    // exposes at least MIN_READABLE_WORDS the HTML is extracted
+                    // and the WebView is hidden. Verification / non-readable
+                    // pages are expanded to fullscreen for manual interaction
+                    // and collapse back to the strip when content appears.
                     pollRunnable = object : Runnable {
                         override fun run() {
                             if (resultSent) return
@@ -1310,17 +1388,29 @@ class MainActivity : AudioServiceActivity() {
             }
 
             // Give up after 60 s when the page never becomes readable, unless
-            // the user is actively solving a verification (fullscreen).
+            // the user is actively interacting with a fullscreen page. The
+            // extension is bounded so a forgotten dialog cannot keep the fetch
+            // (and the screen) alive forever.
+            var fullscreenWaitExtensions = 0
             fun scheduleTimeout() {
                 timeoutRunnable = object : Runnable {
                     override fun run() {
                         if (resultSent) return
-                        if (fullscreen) {
+                        if (fullscreen && fullscreenWaitExtensions < 5) {
                             // User is interacting — keep waiting.
+                            fullscreenWaitExtensions++
+                            Log.d(
+                                TAG,
+                                "fetchWithWebView timeout extended (fullscreen) #$fullscreenWaitExtensions",
+                            )
                             scheduleTimeout()
                             return
                         }
-                        Log.w(TAG, "fetchWithWebView TIMEOUT (no content) url=$url")
+                        Log.w(
+                            TAG,
+                            if (fullscreen) "fetchWithWebView TIMEOUT (fullscreen wait exceeded) url=$url"
+                            else "fetchWithWebView TIMEOUT (no content) url=$url",
+                        )
                         sendResult(null, wv.url ?: url)
                     }
                 }

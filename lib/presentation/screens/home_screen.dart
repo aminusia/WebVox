@@ -207,12 +207,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     // redirected/shared link is followed again exactly as the user opened it.
     Article toOpen = article;
     if (article.content.isEmpty) {
-      try {
-        toOpen = await ref
-            .read(articleRepositoryProvider)
-            .fetchArticle(article.openedUrl ?? article.url);
-      } catch (_) {
-        // Fall back to the stored title/url; the reader can surface a load error.
+      final repo = ref.read(articleRepositoryProvider);
+      // List queries return metadata only, so load the stored text on demand.
+      // Prefer the local copy (keyed by the final URL) to avoid a network call.
+      final stored = await repo.getCachedArticle(article.url);
+      if (stored != null && stored.content.isNotEmpty) {
+        toOpen = stored;
+      } else {
+        try {
+          toOpen = await repo.fetchArticle(article.openedUrl ?? article.url);
+        } catch (_) {
+          // Fall back to the stored title/url; the reader shows a retry state.
+        }
       }
     }
 
@@ -235,7 +241,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
     await Navigator.of(context).push(
       PageRouteBuilder(
-        pageBuilder: (_, __, ___) => ReaderScreen(article: article),
+        pageBuilder: (_, __, ___) => ReaderScreen(article: toOpen),
         transitionDuration: const Duration(milliseconds: 220),
         reverseTransitionDuration: const Duration(milliseconds: 180),
         transitionsBuilder: (_, animation, __, child) {
